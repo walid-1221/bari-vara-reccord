@@ -16,22 +16,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let readable = error.message || 'An unexpected error occurred.';
-    try {
-      const parsed = JSON.parse(readable);
-      if (parsed && typeof parsed.error === 'string') {
-        if (parsed.error.includes('Quota exceeded')) {
-          readable =
-            'Daily Firestore free-tier quota exceeded. Quota resets tomorrow.';
-        } else if (parsed.error.includes('Missing or insufficient permissions')) {
-          readable = `Permission denied for ${parsed.operationType || 'operation'} on ${parsed.path || 'database'}. Please verify you are signed into the right account.`;
-        } else {
-          readable = parsed.error;
-        }
-      }
-    } catch {
-      // Plain error string
-    }
+    const readable = error.message || 'An unexpected error occurred.';
     return { hasError: true, message: readable };
   }
 

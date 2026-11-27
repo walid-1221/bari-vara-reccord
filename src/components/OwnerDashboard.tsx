@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Check,
   CheckCircle2,
@@ -22,21 +21,20 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  addPropertyUnit,
-  createPropertyWithUnits,
-  deleteMaintenanceCost,
-  deletePropertyUnit,
-  recordDirectOwnerPayment,
-  recordOwnerMaintenanceCost,
-  regeneratePropertyAccessCode,
-  reviewMaintenanceCost,
-  reviewPaymentRequest,
-  syncAccessCodeUnitNames,
-  updateMembershipRole,
-  updateMembershipUnit,
-  updateUnitDetails,
-} from '../lib/firestoreService';
+  addPropertyUnitApi,
+  createPropertyWithUnitsApi,
+  deleteMaintenanceCostApi,
+  deletePropertyUnitApi,
+  recordDirectOwnerPaymentApi,
+  regeneratePropertyAccessCodeApi,
+  reviewMaintenanceCostApi,
+  reviewPaymentRequestApi,
+  submitMaintenanceCostApi,
+  updateMembershipApi,
+  updateUnitDetailsApi,
+} from '../lib/apiClient';
 import {
+  type AuthUser,
   compressReceiptImage,
   CURRENCIES,
   type CurrencyCode,
@@ -45,6 +43,7 @@ import {
   formatMonthLabel,
   getCurrentMonthKey,
   getTodayDateKey,
+  isoToMillis,
   LIMITS,
   MAINTENANCE_CATEGORIES,
   type MaintenanceCategory,
@@ -63,7 +62,7 @@ import {
 export type OwnerTab = 'overview' | 'ledger' | 'matrix' | 'maintenance' | 'units';
 
 interface OwnerDashboardProps {
-  user: User;
+  user: AuthUser;
   activeTab: OwnerTab;
   onChangeTab: (tab: OwnerTab) => void;
   properties: PropertyDoc[];
@@ -76,6 +75,7 @@ interface OwnerDashboardProps {
   loading: boolean;
   showCreateProperty: boolean;
   onSetShowCreateProperty: (open: boolean) => void;
+  onRefresh: () => Promise<void>;
 }
 
 export function OwnerDashboard({
@@ -92,6 +92,7 @@ export function OwnerDashboard({
   loading,
   showCreateProperty,
   onSetShowCreateProperty,
+  onRefresh,
 }: OwnerDashboardProps) {
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
   const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
@@ -200,7 +201,7 @@ export function OwnerDashboard({
     return paymentRequests
       .filter((r) => r.propertyId === selectedProperty.id)
       .slice()
-      .sort((a, b) => (b.requestedAt?.seconds ?? 0) - (a.requestedAt?.seconds ?? 0));
+      .sort((a, b) => isoToMillis(b.requestedAt) - isoToMillis(a.requestedAt));
   }, [paymentRequests, selectedProperty]);
 
   const propMaintenanceCosts = useMemo(() => {
@@ -211,7 +212,7 @@ export function OwnerDashboard({
       .sort((a, b) => {
         const d = b.expenseDate.localeCompare(a.expenseDate);
         if (d !== 0) return d;
-        return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+        return isoToMillis(b.createdAt) - isoToMillis(a.createdAt);
       });
   }, [maintenanceCosts, selectedProperty]);
 
@@ -339,8 +340,8 @@ export function OwnerDashboard({
           expectedWasa: selectedProperty?.defaultWasa || 0,
           expectedServiceCharge: selectedProperty?.defaultServiceCharge || 0,
           sortOrder: 999,
-          createdAt: acc[0]?.requestedAt || pend[0]?.requestedAt,
-          updatedAt: acc[0]?.requestedAt || pend[0]?.requestedAt,
+          createdAt: acc[0]?.requestedAt || pend[0]?.requestedAt || '',
+          updatedAt: acc[0]?.requestedAt || pend[0]?.requestedAt || '',
         } as UnitDoc,
         displayFamily: acc[0]?.familyName || pend[0]?.familyName || 'Tenant',
         linkedMember: undefined,
@@ -430,7 +431,7 @@ export function OwnerDashboard({
     setCreatePropError(null);
     setCreatingProp(true);
     try {
-      const created = await createPropertyWithUnits(user, {
+      const created = await createPropertyWithUnitsApi({
         name: newPropName,
         address: newPropAddress,
         currency: newPropCurrency,
@@ -441,6 +442,7 @@ export function OwnerDashboard({
         defaultServiceCharge: Number(newPropServiceCharge) || 0,
         unitNamingStyle: newPropNaming,
       });
+      await onRefresh();
       onSelectProperty(created.id);
       setNewPropName('');
       setNewPropAddress('');
@@ -455,12 +457,13 @@ export function OwnerDashboard({
   async function handleReview(requestId: string, decision: 'accepted' | 'rejected') {
     setReviewingId(requestId);
     try {
-      await reviewPaymentRequest(requestId, decision, ownerNotes[requestId] || '');
+      await reviewPaymentRequestApi(requestId, decision, ownerNotes[requestId] || '');
       setOwnerNotes((prev) => {
         const next = { ...prev };
         delete next[requestId];
         return next;
       });
+      await onRefresh();
     } finally {
       setReviewingId(null);
     }
@@ -489,7 +492,8 @@ export function OwnerDashboard({
     if (!selectedProperty || !directModalUnit) return;
     setSavingDirect(true);
     try {
-      await recordDirectOwnerPayment(user, selectedProperty, {
+      await recordDirectOwnerPaymentApi({
+        propertyId: selectedProperty.id,
         unitNumber: directModalUnit.unitNumber,
         familyName: directModalUnit.familyName,
         billingMonth: selectedMonth,
@@ -502,6 +506,7 @@ export function OwnerDashboard({
         note: directNote,
       });
       setDirectModalUnit(null);
+      await onRefresh();
     } finally {
       setSavingDirect(false);
     }
@@ -522,10 +527,8 @@ export function OwnerDashboard({
     if (!selectedProperty) return;
     setRegeneratingCode(true);
     try {
-      await regeneratePropertyAccessCode(
-        selectedProperty,
-        propUnits.map((u) => u.unitNumber),
-      );
+      await regeneratePropertyAccessCodeApi(selectedProperty.id);
+      await onRefresh();
     } finally {
       setRegeneratingCode(false);
     }
@@ -534,7 +537,7 @@ export function OwnerDashboard({
   async function handleSaveUnit(unit: UnitDoc) {
     setSavingUnitId(unit.id);
     try {
-      await updateUnitDetails(unit, {
+      await updateUnitDetailsApi(unit.id, {
         unitNumber: editUnitNumber,
         familyName: editFamilyName,
         expectedRent: Number(editRent) || 0,
@@ -542,13 +545,8 @@ export function OwnerDashboard({
         expectedWasa: Number(editWasa) || 0,
         expectedServiceCharge: Number(editServiceCharge) || 0,
       });
-      if (selectedProperty) {
-        const updatedList = propUnits.map((u) =>
-          u.id === unit.id ? { ...u, unitNumber: editUnitNumber } : u,
-        );
-        await syncAccessCodeUnitNames(selectedProperty, updatedList);
-      }
       setEditingUnitId(null);
+      await onRefresh();
     } finally {
       setSavingUnitId(null);
     }
@@ -559,40 +557,42 @@ export function OwnerDashboard({
     if (!selectedProperty) return;
     setAddingUnit(true);
     try {
-      await addPropertyUnit(
-        selectedProperty,
-        addUnitNumber,
-        addFamilyName,
-        Number(addUnitRent) || selectedProperty.defaultRent,
-        Number(addUnitGas) || selectedProperty.defaultGas,
-        Number(addUnitWasa) || selectedProperty.defaultWasa,
-        Number(addUnitServiceCharge) || (selectedProperty.defaultServiceCharge ?? 0),
-        propUnits.length + 1,
-        propUnits.map((u) => u.unitNumber),
-      );
+      await addPropertyUnitApi(selectedProperty.id, {
+        unitNumber: addUnitNumber,
+        familyName: addFamilyName,
+        expectedRent: Number(addUnitRent) || selectedProperty.defaultRent,
+        expectedGas: Number(addUnitGas) || selectedProperty.defaultGas,
+        expectedWasa: Number(addUnitWasa) || selectedProperty.defaultWasa,
+        expectedServiceCharge:
+          Number(addUnitServiceCharge) || (selectedProperty.defaultServiceCharge ?? 0),
+      });
       setAddUnitNumber('');
       setAddFamilyName('');
       setShowAddUnit(false);
+      await onRefresh();
     } finally {
       setAddingUnit(false);
     }
   }
 
   async function handleDeleteUnit(unit: UnitDoc) {
-    if (!selectedProperty) return;
-    const remaining = propUnits
-      .filter((u) => u.id !== unit.id)
-      .map((u) => u.unitNumber);
-    await deletePropertyUnit(selectedProperty, unit.id, remaining);
+    await deletePropertyUnitApi(unit.id);
+    await onRefresh();
   }
 
   async function handleRoleChange(membershipId: string, role: MemberRole) {
     setUpdatingRoleId(membershipId);
     try {
-      await updateMembershipRole(membershipId, role);
+      await updateMembershipApi(membershipId, { role });
+      await onRefresh();
     } finally {
       setUpdatingRoleId(null);
     }
+  }
+
+  async function handleRemoveMember(membershipId: string) {
+    await updateMembershipApi(membershipId, { status: 'removed' });
+    await onRefresh();
   }
 
   async function handleMaintReceiptFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -613,7 +613,8 @@ export function OwnerDashboard({
     if (!selectedProperty) return;
     setSavingMaint(true);
     try {
-      await recordOwnerMaintenanceCost(user, selectedProperty, {
+      await submitMaintenanceCostApi({
+        propertyId: selectedProperty.id,
         category: maintCategory,
         title: maintTitle,
         amount: Number(maintAmount) || 0,
@@ -628,6 +629,7 @@ export function OwnerDashboard({
       setMaintReceiptUrl('');
       setMaintReceiptName('');
       setShowAddMaintModal(false);
+      await onRefresh();
     } finally {
       setSavingMaint(false);
     }
@@ -636,15 +638,21 @@ export function OwnerDashboard({
   async function handleReviewMaint(costId: string, decision: 'approved' | 'rejected') {
     setReviewingMaintId(costId);
     try {
-      await reviewMaintenanceCost(costId, decision, maintOwnerNotes[costId] || '');
+      await reviewMaintenanceCostApi(costId, decision, maintOwnerNotes[costId] || '');
       setMaintOwnerNotes((prev) => {
         const next = { ...prev };
         delete next[costId];
         return next;
       });
+      await onRefresh();
     } finally {
       setReviewingMaintId(null);
     }
+  }
+
+  async function handleDeleteMaint(costId: string) {
+    await deleteMaintenanceCostApi(costId);
+    await onRefresh();
   }
 
   function exportMonthCsv() {
@@ -1885,7 +1893,7 @@ export function OwnerDashboard({
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => void deleteMaintenanceCost(c.id)}
+                            onClick={() => void handleDeleteMaint(c.id)}
                             aria-label="Delete maintenance cost"
                             className="text-slate-400 hover:text-red-700 cursor-pointer"
                           >
@@ -2011,9 +2019,7 @@ export function OwnerDashboard({
 
                         <button
                           type="button"
-                          onClick={() =>
-                            void updateMembershipUnit(m.id, m.unitNumber, m.familyName, 'removed')
-                          }
+                          onClick={() => void handleRemoveMember(m.id)}
                           className="text-xs font-medium text-red-700 hover:underline cursor-pointer"
                         >
                           Remove

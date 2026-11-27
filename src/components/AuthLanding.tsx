@@ -1,23 +1,56 @@
 import { useState } from 'react';
-import { Building2, Check, KeyRound, ShieldCheck } from 'lucide-react';
-import type { WorkspaceMode } from '../types/ledger';
+import { Building2, Check, KeyRound, Lock, Mail, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { LIMITS, type WorkspaceMode } from '../types/ledger';
 
 interface AuthLandingProps {
   selectedMode: WorkspaceMode;
   onSelectMode: (mode: WorkspaceMode) => void;
-  onSignIn: (mode: WorkspaceMode) => Promise<void>;
-  isSigningIn: boolean;
+  onLogin: (payload: {
+    email: string;
+    password: string;
+    preferredMode: WorkspaceMode;
+  }) => Promise<void>;
+  onRegister: (payload: {
+    displayName: string;
+    email: string;
+    password: string;
+    preferredMode: WorkspaceMode;
+  }) => Promise<void>;
+  isSubmitting: boolean;
   authError: string | null;
 }
 
 export function AuthLanding({
   selectedMode,
   onSelectMode,
-  onSignIn,
-  isSigningIn,
+  onLogin,
+  onRegister,
+  isSubmitting,
   authError,
 }: AuthLandingProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (authTab === 'login') {
+      await onLogin({
+        email,
+        password,
+        preferredMode: selectedMode,
+      });
+    } else {
+      await onRegister({
+        displayName,
+        email,
+        password,
+        preferredMode: selectedMode,
+      });
+    }
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -37,11 +70,10 @@ export function AuthLanding({
         <div className="shrink-0">
           <button
             type="button"
-            disabled={isSigningIn}
-            onClick={() => void onSignIn(selectedMode)}
-            className="px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setAuthTab(authTab === 'login' ? 'register' : 'login')}
+            className="px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+            {authTab === 'login' ? 'Create Account' : 'Sign In'}
           </button>
         </div>
       </header>
@@ -50,30 +82,60 @@ export function AuthLanding({
       <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 lg:py-16">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
           {/* Left Column: Primary Focal Sign-In & Role Choice */}
-          <div className="lg:col-span-6 flex flex-col justify-center space-y-8">
-            <div className="space-y-4">
+          <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+            <div className="space-y-3">
               <p className="text-sm font-medium text-teal-700">
-                Multi-Family Rent, Gas &amp; WASA Ledger
+                Multi-Family Rent, Gas, WASA &amp; Service Charge Ledger
               </p>
               <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance leading-tight">
                 Clear monthly records for owners and every family on the property.
               </h1>
               <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                Add your property once, share a single access code with all 11 families, and approve monthly rent, gas, and WASA bill payments the exact day they arrive.
+                Add your property once, share an access code with all 11 families, and approve monthly rent, gas, WASA, and service charge payments the exact day they arrive.
               </p>
             </div>
 
-            {/* Role Intent Selector */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            {/* Auth Card + Role Intent Selector */}
+            <form
+              onSubmit={(e) => void handleSubmit(e)}
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+            >
+              {/* Sign In / Create Account Switcher */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('login')}
+                  className={`px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    authTab === 'login'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('register')}
+                  className={`px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    authTab === 'register'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+
+              {/* Portal Role Choice */}
               <div className="space-y-1.5">
-                <label className="block text-sm font-semibold text-slate-900">
-                  Choose your portal to sign in
+                <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Portal Mode
                 </label>
                 <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
                   <button
                     type="button"
                     onClick={() => onSelectMode('owner')}
-                    className={`px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       selectedMode === 'owner'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -84,7 +146,7 @@ export function AuthLanding({
                   <button
                     type="button"
                     onClick={() => onSelectMode('tenant')}
-                    className={`px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       selectedMode === 'tenant'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -95,11 +157,76 @@ export function AuthLanding({
                 </div>
               </div>
 
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {selectedMode === 'owner'
-                  ? 'Manage properties and family units, generate tenant access codes, review payment requests, and keep a permanent monthly ledger.'
-                  : 'Enter your property access code, write the rent, gas, and WASA amounts you paid, and track your owner-approved monthly receipts.'}
-              </p>
+              {authTab === 'register' && (
+                <div>
+                  <label
+                    htmlFor="auth-name"
+                    className="block text-sm font-medium text-slate-700 mb-1.5"
+                  >
+                    Full Name
+                  </label>
+                  <div className="relative">
+                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="auth-name"
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      maxLength={LIMITS.PERSON_NAME_MAX}
+                      placeholder="e.g. Mahmud Walid"
+                      required
+                      className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-sm font-medium text-slate-700 mb-1.5"
+                >
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="auth-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    maxLength={LIMITS.EMAIL_MAX}
+                    placeholder="name@example.com"
+                    required
+                    autoComplete="email"
+                    className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="auth-password"
+                  className="block text-sm font-medium text-slate-700 mb-1.5"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="auth-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    minLength={6}
+                    maxLength={128}
+                    placeholder={authTab === 'register' ? 'At least 6 characters' : 'Enter password'}
+                    required
+                    autoComplete={authTab === 'register' ? 'new-password' : 'current-password'}
+                    className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                  />
+                </div>
+              </div>
 
               {authError && (
                 <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
@@ -108,24 +235,21 @@ export function AuthLanding({
               )}
 
               <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void onSignIn(selectedMode)}
-                className="w-full flex items-center justify-center gap-3 px-5 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
               >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
-                  />
-                </svg>
                 <span>
-                  {isSigningIn
-                    ? 'Connecting with Google...'
-                    : `Continue with Google as ${selectedMode === 'owner' ? 'Owner' : 'Tenant'}`}
+                  {isSubmitting
+                    ? authTab === 'login'
+                      ? 'Signing in...'
+                      : 'Creating account...'
+                    : authTab === 'login'
+                      ? `Sign In as ${selectedMode === 'owner' ? 'Owner' : 'Tenant'}`
+                      : `Create ${selectedMode === 'owner' ? 'Owner' : 'Tenant'} Account`}
                 </span>
               </button>
-            </div>
+            </form>
           </div>
 
           {/* Right Column: Architectural Visual */}
@@ -149,7 +273,7 @@ export function AuthLanding({
               </div>
               <div className="px-5 py-4 border-t border-slate-200 flex items-center justify-between gap-4 text-xs text-slate-500">
                 <span>11-Family Building Ready</span>
-                <span>Rent · Gas · WASA Monthly Tracking</span>
+                <span>Rent · Gas · WASA · Service Charge</span>
               </div>
             </div>
           </div>
@@ -171,10 +295,10 @@ export function AuthLanding({
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2.5">
               <div className="flex items-center gap-2.5 text-slate-900 font-semibold text-base">
                 <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
-                <span>02. Tenant Payment Request</span>
+                <span>02. Payment &amp; Maintain Cost</span>
               </div>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Rental residents log in with the code, enter the exact Rent, Gas, and WASA amounts paid, and submit for confirmation.
+                Residents submit Rent, Gas, WASA, and Service Charge amounts, while assigned Moderators log maintenance bills and receipts.
               </p>
             </div>
 
@@ -196,7 +320,7 @@ export function AuthLanding({
           <span>RentLedger · Multi-Family Property Accounting</span>
           <span className="inline-flex items-center gap-1.5">
             <Check className="w-3.5 h-3.5 text-teal-700" />
-            Verified Google Sign-In &amp; Cloud Ledger Sync
+            MongoDB Cloud Ledger · Role-Verified Access
           </span>
         </div>
       </footer>

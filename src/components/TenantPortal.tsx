@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
   Clock,
@@ -14,22 +13,24 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  cancelPendingPaymentRequest,
-  deleteMaintenanceCost,
-  joinPropertyWithCode,
-  lookupAccessCode,
-  submitModeratorMaintenanceCost,
-  submitTenantPaymentRequest,
-  updateMembershipUnit,
-} from '../lib/firestoreService';
+  cancelPendingPaymentRequestApi,
+  deleteMaintenanceCostApi,
+  joinPropertyWithCodeApi,
+  lookupAccessCodeApi,
+  submitMaintenanceCostApi,
+  submitTenantPaymentRequestApi,
+  updateMembershipApi,
+} from '../lib/apiClient';
 import {
   type AccessCodeDoc,
+  type AuthUser,
   compressReceiptImage,
   formatDateLabel,
   formatMoney,
   formatMonthLabel,
   getCurrentMonthKey,
   getTodayDateKey,
+  isoToMillis,
   LIMITS,
   MAINTENANCE_CATEGORIES,
   type MaintenanceCategory,
@@ -43,13 +44,14 @@ import {
 export type TenantTab = 'submit' | 'history' | 'maintenance' | 'unit';
 
 interface TenantPortalProps {
-  user: User;
+  user: AuthUser;
   activeTab: TenantTab;
   onChangeTab: (tab: TenantTab) => void;
   memberships: MembershipDoc[];
   paymentRequests: PaymentRequestDoc[];
   maintenanceCosts: MaintenanceCostDoc[];
   loading: boolean;
+  onRefresh: () => Promise<void>;
 }
 
 export function TenantPortal({
@@ -60,6 +62,7 @@ export function TenantPortal({
   paymentRequests,
   maintenanceCosts,
   loading,
+  onRefresh,
 }: TenantPortalProps) {
   const activeMemberships = useMemo(
     () => memberships.filter((m) => m.status === 'active'),
@@ -155,9 +158,7 @@ export function TenantPortal({
       .sort((a, b) => {
         const monthDiff = b.billingMonth.localeCompare(a.billingMonth);
         if (monthDiff !== 0) return monthDiff;
-        const aSec = a.requestedAt?.seconds ?? 0;
-        const bSec = b.requestedAt?.seconds ?? 0;
-        return bSec - aSec;
+        return isoToMillis(b.requestedAt) - isoToMillis(a.requestedAt);
       });
   }, [paymentRequests, currentMembership]);
 
@@ -168,7 +169,7 @@ export function TenantPortal({
       .sort((a, b) => {
         const d = b.expenseDate.localeCompare(a.expenseDate);
         if (d !== 0) return d;
-        return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+        return isoToMillis(b.createdAt) - isoToMillis(a.createdAt);
       });
   }, [maintenanceCosts, currentMembership]);
 
@@ -218,7 +219,7 @@ export function TenantPortal({
     setVerifiedCodeDoc(null);
     setLookingUp(true);
     try {
-      const found = await lookupAccessCode(codeInput);
+      const found = await lookupAccessCodeApi(codeInput);
       if (!found) {
         setLookupError(
           'No active property found for that access code. Please check with your property owner.',
@@ -246,13 +247,13 @@ export function TenantPortal({
     const finalUnit =
       joinUnitNumber === '__custom__' ? customUnitNumber.trim() : joinUnitNumber.trim();
     try {
-      const created = await joinPropertyWithCode(
-        user,
-        verifiedCodeDoc,
-        finalUnit,
-        joinFamilyName,
-        joinTenantName,
-      );
+      const created = await joinPropertyWithCodeApi({
+        code: verifiedCodeDoc.code,
+        unitNumber: finalUnit,
+        familyName: joinFamilyName,
+        tenantName: joinTenantName,
+      });
+      await onRefresh();
       setSelectedMembershipId(created.id);
       setVerifiedCodeDoc(null);
       setCodeInput('');
@@ -281,7 +282,8 @@ export function TenantPortal({
 
     setSubmittingPayment(true);
     try {
-      await submitTenantPaymentRequest(user, currentMembership, {
+      await submitTenantPaymentRequestApi({
+        propertyId: currentMembership.propertyId,
         billingMonth,
         rentAmount: parsedRent,
         gasAmount: parsedGas,
@@ -290,6 +292,7 @@ export function TenantPortal({
         paymentMethod,
         note,
       });
+      await onRefresh();
       setRentAmount('');
       setGasAmount('');
       setWasaAmount('');
@@ -330,7 +333,8 @@ export function TenantPortal({
     setMaintBanner(null);
     setSubmittingMaint(true);
     try {
-      await submitModeratorMaintenanceCost(user, currentMembership, {
+      await submitMaintenanceCostApi({
+        propertyId: currentMembership.propertyId,
         category: maintCategory,
         title: maintTitle,
         amount: Number(maintAmount) || 0,
@@ -339,6 +343,7 @@ export function TenantPortal({
         receiptDataUrl: maintReceiptUrl,
         receiptName: maintReceiptName,
       });
+      await onRefresh();
       setMaintTitle('');
       setMaintAmount('');
       setMaintNote('');
@@ -363,15 +368,25 @@ export function TenantPortal({
     if (!currentMembership) return;
     setSavingUnit(true);
     try {
-      await updateMembershipUnit(currentMembership.id, editUnitNumber, editFamilyName);
+      await updateMembershipApi(currentMembership.id, {
+        unitNumber: editUnitNumber,
+        familyName: editFamilyName,
+      });
       setEditingUnit(false);
+      await onRefresh();
     } finally {
       setSavingUnit(false);
     }
   }
 
   async function handleCancelRequest(requestId: string) {
-    await cancelPendingPaymentRequest(requestId);
+    await cancelPendingPaymentRequestApi(requestId);
+    await onRefresh();
+  }
+
+  async function handleDeleteMaintCost(costId: string) {
+    await deleteMaintenanceCostApi(costId);
+    await onRefresh();
   }
 
   if (loading) {
@@ -1314,7 +1329,7 @@ export function TenantPortal({
                       {c.status === 'pending' && (
                         <button
                           type="button"
-                          onClick={() => void deleteMaintenanceCost(c.id)}
+                          onClick={() => void handleDeleteMaintCost(c.id)}
                           className="text-red-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

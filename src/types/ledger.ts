@@ -1,5 +1,3 @@
-import type { Timestamp } from 'firebase/firestore';
-
 export type WorkspaceMode = 'owner' | 'tenant';
 export type CurrencyCode = 'BDT' | 'USD' | 'EUR' | 'GBP' | 'INR';
 export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'bKash' | 'Nagad' | 'Check' | 'Other';
@@ -70,13 +68,20 @@ export const PATTERNS = {
   DATE: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
 } as const;
 
+export interface AuthUser {
+  uid: string;
+  displayName: string;
+  email: string;
+  preferredMode: WorkspaceMode;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
   preferredMode: WorkspaceMode;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PropertyDoc {
@@ -92,8 +97,8 @@ export interface PropertyDoc {
   defaultGas: number;
   defaultWasa: number;
   defaultServiceCharge?: number;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AccessCodeDoc {
@@ -105,8 +110,8 @@ export interface AccessCodeDoc {
   currency: CurrencyCode;
   unitNames: string[];
   isActive: boolean;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UnitDoc {
@@ -120,8 +125,8 @@ export interface UnitDoc {
   expectedWasa: number;
   expectedServiceCharge?: number;
   sortOrder: number;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface MembershipDoc {
@@ -138,8 +143,8 @@ export interface MembershipDoc {
   accessCode: string;
   role?: MemberRole;
   status: 'active' | 'removed';
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PaymentRequestDoc {
@@ -163,8 +168,8 @@ export interface PaymentRequestDoc {
   ownerNote: string;
   status: PaymentStatus;
   recordedDate: string; // YYYY-MM-DD or ''
-  requestedAt: Timestamp;
-  reviewedAt: Timestamp | null;
+  requestedAt: string;
+  reviewedAt: string | null;
 }
 
 export interface MaintenanceCostDoc {
@@ -187,8 +192,14 @@ export interface MaintenanceCostDoc {
   receiptDataUrl: string;
   receiptName: string;
   status: MaintenanceStatus;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function isoToMillis(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export function getCurrencySymbol(code: CurrencyCode | string): string {
@@ -247,22 +258,6 @@ export const SHORT_MONTHS = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ] as const;
 
-export function generateAccessCode(length = 8): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let result = '';
-  const bytes = new Uint8Array(length);
-  crypto.getRandomValues(bytes);
-  for (let i = 0; i < length; i++) {
-    result += chars[bytes[i] % chars.length];
-  }
-  return result;
-}
-
-export function generateDocId(prefix = 'doc'): string {
-  const random = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-  return `${prefix}_${random}`;
-}
-
 export async function compressReceiptImage(
   file: File,
 ): Promise<{ dataUrl: string; fileName: string }> {
@@ -315,7 +310,6 @@ export async function compressReceiptImage(
   }
 
   if (compressed.length > LIMITS.RECEIPT_URL_MAX) {
-    // Shrink dimensions further if still over budget
     canvas.width = Math.round(width * 0.65);
     canvas.height = Math.round(height * 0.65);
     const ctx2 = canvas.getContext('2d');

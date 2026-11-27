@@ -1,6 +1,4 @@
-import { useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
   CalendarRange,
@@ -21,15 +19,15 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { OwnerDashboard, type OwnerTab } from './components/OwnerDashboard';
 import { TenantPortal, type TenantTab } from './components/TenantPortal';
 import {
-  auth,
-  db,
-  handleFirestoreError,
-  OperationType,
-  signInWithGoogle,
-  signOutUser,
-} from './lib/firebase';
-import { ensureUserProfile, updatePreferredMode } from './lib/firestoreService';
+  fetchOwnerWorkspace,
+  fetchTenantWorkspace,
+  loginAccount,
+  registerAccount,
+  setAuthToken,
+  updatePreferredModeApi,
+} from './lib/apiClient';
 import type {
+  AuthUser,
   MaintenanceCostDoc,
   MembershipDoc,
   PaymentRequestDoc,
@@ -39,13 +37,9 @@ import type {
 } from './types/ledger';
 
 function AppShell() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [mode, setMode] = useState<WorkspaceMode>(() => {
-    const saved = localStorage.getItem('rentledger_mode');
-    return saved === 'tenant' ? 'tenant' : 'owner';
-  });
-  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [mode, setMode] = useState<WorkspaceMode>('owner');
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Navigation state
@@ -54,7 +48,7 @@ function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showCreateProperty, setShowCreateProperty] = useState(false);
 
-  // Firestore real-time state
+  // MongoDB workspace state
   const [properties, setProperties] = useState<PropertyDoc[]>([]);
   const [selectedPropertyId, setSelectedPropertyId] = useState<string>('');
   const [units, setUnits] = useState<UnitDoc[]>([]);
@@ -64,162 +58,106 @@ function AppShell() {
   const [tenantRequests, setTenantRequests] = useState<PaymentRequestDoc[]>([]);
   const [ownerMaintenanceCosts, setOwnerMaintenanceCosts] = useState<MaintenanceCostDoc[]>([]);
   const [tenantMaintenanceCosts, setTenantMaintenanceCosts] = useState<MaintenanceCostDoc[]>([]);
-  const [loadingData, setLoadingData] = useState(true);
+  const [loadingData, setLoadingData] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
+  const loadWorkspaceData = useCallback(async (showSpinner = false) => {
+    if (!user) return;
+    if (showSpinner) setLoadingData(true);
+    try {
+      const [ownerData, tenantData] = await Promise.all([
+        fetchOwnerWorkspace(),
+        fetchTenantWorkspace(),
+      ]);
+      setProperties(ownerData.properties);
+      setUnits(ownerData.units);
+      setOwnerMemberships(ownerData.memberships);
+      setOwnerRequests(ownerData.paymentRequests);
+      setOwnerMaintenanceCosts(ownerData.maintenanceCosts);
+      setTenantMemberships(tenantData.memberships);
+      setTenantRequests(tenantData.paymentRequests);
+      setTenantMaintenanceCosts(tenantData.maintenanceCosts);
+      setWorkspaceError(null);
+    } catch (err) {
+      setWorkspaceError(
+        err instanceof Error ? err.message : 'Unable to sync workspace data from MongoDB.',
+      );
+    } finally {
+      if (showSpinner) setLoadingData(false);
+    }
+  }, [user]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        try {
-          const savedIntent =
-            localStorage.getItem('rentledger_mode') === 'tenant' ? 'tenant' : 'owner';
-          const profile = await ensureUserProfile(nextUser, savedIntent);
-          if (!localStorage.getItem('rentledger_mode')) {
-            setMode(profile.preferredMode);
-          }
-        } catch (err) {
-          console.error('Profile sync warning:', err);
-        }
-      } else {
-        setProperties([]);
-        setUnits([]);
-        setOwnerMemberships([]);
-        setTenantMemberships([]);
-        setOwnerRequests([]);
-        setTenantRequests([]);
-        setOwnerMaintenanceCosts([]);
-        setTenantMaintenanceCosts([]);
-        setLoadingData(false);
-      }
-    });
-    return () => unsub();
-  }, []);
+    if (!user) {
+      setProperties([]);
+      setUnits([]);
+      setOwnerMemberships([]);
+      setTenantMemberships([]);
+      setOwnerRequests([]);
+      setTenantRequests([]);
+      setOwnerMaintenanceCosts([]);
+      setTenantMaintenanceCosts([]);
+      setLoadingData(false);
+      return;
+    }
 
-  useEffect(() => {
-    if (!authReady || !user) return;
-    setLoadingData(true);
-
-    let loadedCount = 0;
-    const markLoaded = () => {
-      loadedCount += 1;
-      if (loadedCount >= 6) {
-        setLoadingData(false);
-      }
-    };
-
-    const unsubProps = onSnapshot(
-      query(collection(db, 'properties'), where('ownerId', '==', user.uid)),
-      (snap) => {
-        setProperties(snap.docs.map((d) => d.data() as PropertyDoc));
-        markLoaded();
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'properties'),
-    );
-
-    const unsubUnits = onSnapshot(
-      query(collection(db, 'units'), where('ownerId', '==', user.uid)),
-      (snap) => {
-        setUnits(snap.docs.map((d) => d.data() as UnitDoc));
-        markLoaded();
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'units'),
-    );
-
-    const unsubOwnerMembers = onSnapshot(
-      query(collection(db, 'memberships'), where('ownerId', '==', user.uid)),
-      (snap) => {
-        setOwnerMemberships(snap.docs.map((d) => d.data() as MembershipDoc));
-        markLoaded();
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'memberships'),
-    );
-
-    const unsubTenantMembers = onSnapshot(
-      query(collection(db, 'memberships'), where('tenantUid', '==', user.uid)),
-      (snap) => {
-        setTenantMemberships(snap.docs.map((d) => d.data() as MembershipDoc));
-        markLoaded();
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'memberships'),
-    );
-
-    const unsubOwnerRequests = onSnapshot(
-      query(collection(db, 'paymentRequests'), where('ownerId', '==', user.uid)),
-      (snap) => {
-        setOwnerRequests(snap.docs.map((d) => d.data() as PaymentRequestDoc));
-        markLoaded();
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'paymentRequests'),
-    );
-
-    const unsubTenantRequests = onSnapshot(
-      query(collection(db, 'paymentRequests'), where('tenantUid', '==', user.uid)),
-      (snap) => {
-        setTenantRequests(snap.docs.map((d) => d.data() as PaymentRequestDoc));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'paymentRequests'),
-    );
-
-    const unsubOwnerMaint = onSnapshot(
-      query(collection(db, 'maintenanceCosts'), where('ownerId', '==', user.uid)),
-      (snap) => {
-        setOwnerMaintenanceCosts(snap.docs.map((d) => d.data() as MaintenanceCostDoc));
-        markLoaded();
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'maintenanceCosts'),
-    );
-
-    const unsubTenantMaint = onSnapshot(
-      query(collection(db, 'maintenanceCosts'), where('submittedByUid', '==', user.uid)),
-      (snap) => {
-        setTenantMaintenanceCosts(snap.docs.map((d) => d.data() as MaintenanceCostDoc));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'maintenanceCosts'),
-    );
-
-    return () => {
-      unsubProps();
-      unsubUnits();
-      unsubOwnerMembers();
-      unsubTenantMembers();
-      unsubOwnerRequests();
-      unsubTenantRequests();
-      unsubOwnerMaint();
-      unsubTenantMaint();
-    };
-  }, [authReady, user]);
+    void loadWorkspaceData(true);
+    const interval = window.setInterval(() => {
+      void loadWorkspaceData(false);
+    }, 30000);
+    return () => window.clearInterval(interval);
+  }, [user, loadWorkspaceData]);
 
   function handleSelectMode(nextMode: WorkspaceMode) {
     setMode(nextMode);
-    localStorage.setItem('rentledger_mode', nextMode);
     if (user) {
-      void updatePreferredMode(user.uid, nextMode);
+      void updatePreferredModeApi(nextMode).catch(() => undefined);
     }
   }
 
-  async function handleSignIn(chosenMode: WorkspaceMode) {
+  async function handleLogin(payload: {
+    email: string;
+    password: string;
+    preferredMode: WorkspaceMode;
+  }) {
     setAuthError(null);
-    setMode(chosenMode);
-    localStorage.setItem('rentledger_mode', chosenMode);
-    setIsSigningIn(true);
+    setIsSubmittingAuth(true);
     try {
-      await signInWithGoogle();
+      const res = await loginAccount(payload);
+      setMode(res.user.preferredMode);
+      setUser(res.user);
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.',
-      );
+      setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
-      setIsSigningIn(false);
+      setIsSubmittingAuth(false);
     }
   }
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm text-slate-500">Loading RentLedger...</div>
-      </div>
-    );
+  async function handleRegister(payload: {
+    displayName: string;
+    email: string;
+    password: string;
+    preferredMode: WorkspaceMode;
+  }) {
+    setAuthError(null);
+    setIsSubmittingAuth(true);
+    try {
+      const res = await registerAccount(payload);
+      setMode(res.user.preferredMode);
+      setUser(res.user);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Account creation failed.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  }
+
+  function handleSignOut() {
+    setAuthToken(null);
+    setUser(null);
+    setAuthError(null);
+    setWorkspaceError(null);
+    setSelectedPropertyId('');
   }
 
   if (!user) {
@@ -227,8 +165,9 @@ function AppShell() {
       <AuthLanding
         selectedMode={mode}
         onSelectMode={handleSelectMode}
-        onSignIn={handleSignIn}
-        isSigningIn={isSigningIn}
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+        isSubmitting={isSubmittingAuth}
         authError={authError}
       />
     );
@@ -449,7 +388,7 @@ function AppShell() {
           </div>
           <button
             type="button"
-            onClick={() => void signOutUser()}
+            onClick={handleSignOut}
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -606,7 +545,7 @@ function AppShell() {
               <div className="p-4 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => void signOutUser()}
+                  onClick={handleSignOut}
                   className="w-full flex items-center gap-2 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 rounded-lg"
                 >
                   <LogOut className="w-4 h-4" />
@@ -618,7 +557,20 @@ function AppShell() {
         )}
 
         {/* Viewport Container */}
-        <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-4">
+          {workspaceError && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-4">
+              <span>{workspaceError}</span>
+              <button
+                type="button"
+                onClick={() => void loadWorkspaceData(true)}
+                className="text-xs font-semibold underline cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {mode === 'owner' ? (
             <OwnerDashboard
               user={user}
@@ -634,6 +586,7 @@ function AppShell() {
               loading={loadingData}
               showCreateProperty={showCreateProperty}
               onSetShowCreateProperty={setShowCreateProperty}
+              onRefresh={() => loadWorkspaceData(false)}
             />
           ) : (
             <TenantPortal
@@ -644,6 +597,7 @@ function AppShell() {
               paymentRequests={tenantRequests}
               maintenanceCosts={tenantMaintenanceCosts}
               loading={loadingData}
+              onRefresh={() => loadWorkspaceData(false)}
             />
           )}
         </main>
