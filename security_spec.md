@@ -12,6 +12,8 @@
    - Once a payment request reaches `'accepted'` or `'rejected'`, it is terminally locked against further updates or deletion by anyone.
    - While `'pending'`, only the property `ownerId` can transition `status` to `'accepted'` or `'rejected'`, modifying only `['status', 'reviewedAt', 'recordedDate', 'ownerNote']`.
    - Zero `get()` or `exists()` calls appear inside any `allow list` rule; all `allow list` rules evaluate `resource.data` directly against `request.auth.uid`.
+7. **Delegated Moderator / Admin RBAC Integrity**: Only the property owner (`existing().ownerId == request.auth.uid`) can assign or revoke `'moderator'` or `'admin'` roles on `/memberships/{membershipId}`. Tenants cannot self-promote on `create` or `update`.
+8. **Maintenance Cost & Receipt Bounds**: Only active `'moderator'` or `'admin'` members (verified against `/memberships/{propertyId}_{uid}` with matching `role`) or the property owner can create `/maintenanceCosts/{costId}`. Receipt image data URLs are strictly size-capped (`<= 280000` bytes) and regex-validated as base64 image payloads. Once approved or rejected by the owner, maintenance cost entries are terminally locked against mutation.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Result in PERMISSION_DENIED)
 1. **Unauthenticated Property Read/Write**: Any request with `request.auth == null` -> `PERMISSION_DENIED`.

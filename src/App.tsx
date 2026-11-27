@@ -13,12 +13,13 @@ import {
   Plus,
   Send,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { AuthLanding } from './components/AuthLanding';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OwnerDashboard, type OwnerTab } from './components/OwnerDashboard';
-import { TenantPortal } from './components/TenantPortal';
+import { TenantPortal, type TenantTab } from './components/TenantPortal';
 import {
   auth,
   db,
@@ -29,6 +30,7 @@ import {
 } from './lib/firebase';
 import { ensureUserProfile, updatePreferredMode } from './lib/firestoreService';
 import type {
+  MaintenanceCostDoc,
   MembershipDoc,
   PaymentRequestDoc,
   PropertyDoc,
@@ -48,7 +50,7 @@ function AppShell() {
 
   // Navigation state
   const [ownerTab, setOwnerTab] = useState<OwnerTab>('overview');
-  const [tenantTab, setTenantTab] = useState<'submit' | 'history' | 'unit'>('submit');
+  const [tenantTab, setTenantTab] = useState<TenantTab>('submit');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showCreateProperty, setShowCreateProperty] = useState(false);
 
@@ -60,6 +62,8 @@ function AppShell() {
   const [tenantMemberships, setTenantMemberships] = useState<MembershipDoc[]>([]);
   const [ownerRequests, setOwnerRequests] = useState<PaymentRequestDoc[]>([]);
   const [tenantRequests, setTenantRequests] = useState<PaymentRequestDoc[]>([]);
+  const [ownerMaintenanceCosts, setOwnerMaintenanceCosts] = useState<MaintenanceCostDoc[]>([]);
+  const [tenantMaintenanceCosts, setTenantMaintenanceCosts] = useState<MaintenanceCostDoc[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
   useEffect(() => {
@@ -84,13 +88,14 @@ function AppShell() {
         setTenantMemberships([]);
         setOwnerRequests([]);
         setTenantRequests([]);
+        setOwnerMaintenanceCosts([]);
+        setTenantMaintenanceCosts([]);
         setLoadingData(false);
       }
     });
     return () => unsub();
   }, []);
 
-  // Real-time Firestore listeners (only attached when authenticated)
   useEffect(() => {
     if (!authReady || !user) return;
     setLoadingData(true);
@@ -98,7 +103,7 @@ function AppShell() {
     let loadedCount = 0;
     const markLoaded = () => {
       loadedCount += 1;
-      if (loadedCount >= 5) {
+      if (loadedCount >= 6) {
         setLoadingData(false);
       }
     };
@@ -106,8 +111,7 @@ function AppShell() {
     const unsubProps = onSnapshot(
       query(collection(db, 'properties'), where('ownerId', '==', user.uid)),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as PropertyDoc);
-        setProperties(list);
+        setProperties(snap.docs.map((d) => d.data() as PropertyDoc));
         markLoaded();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'properties'),
@@ -157,6 +161,23 @@ function AppShell() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'paymentRequests'),
     );
 
+    const unsubOwnerMaint = onSnapshot(
+      query(collection(db, 'maintenanceCosts'), where('ownerId', '==', user.uid)),
+      (snap) => {
+        setOwnerMaintenanceCosts(snap.docs.map((d) => d.data() as MaintenanceCostDoc));
+        markLoaded();
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'maintenanceCosts'),
+    );
+
+    const unsubTenantMaint = onSnapshot(
+      query(collection(db, 'maintenanceCosts'), where('submittedByUid', '==', user.uid)),
+      (snap) => {
+        setTenantMaintenanceCosts(snap.docs.map((d) => d.data() as MaintenanceCostDoc));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'maintenanceCosts'),
+    );
+
     return () => {
       unsubProps();
       unsubUnits();
@@ -164,6 +185,8 @@ function AppShell() {
       unsubTenantMembers();
       unsubOwnerRequests();
       unsubTenantRequests();
+      unsubOwnerMaint();
+      unsubTenantMaint();
     };
   }, [authReady, user]);
 
@@ -219,6 +242,16 @@ function AppShell() {
         (r) => r.propertyId === selectedProperty.id && r.status === 'pending',
       ).length
     : 0;
+
+  const pendingMaintCountForOwner = selectedProperty
+    ? ownerMaintenanceCosts.filter(
+        (c) => c.propertyId === selectedProperty.id && c.status === 'pending',
+      ).length
+    : 0;
+
+  const hasModeratorRole = tenantMemberships.some(
+    (m) => m.status === 'active' && (m.role === 'moderator' || m.role === 'admin'),
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -317,6 +350,28 @@ function AppShell() {
                 type="button"
                 onClick={() => {
                   setShowCreateProperty(false);
+                  setOwnerTab('maintenance');
+                }}
+                className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                  ownerTab === 'maintenance' && !showCreateProperty
+                    ? 'bg-teal-50 text-teal-800'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 whitespace-nowrap">
+                  <Wrench className="w-4 h-4 shrink-0" />
+                  Maintain Cost
+                </span>
+                {pendingMaintCountForOwner > 0 && (
+                  <span className="font-mono text-xs font-semibold text-amber-700">
+                    {pendingMaintCountForOwner}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateProperty(false);
                   setOwnerTab('units');
                 }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
@@ -355,6 +410,20 @@ function AppShell() {
                 <History className="w-4 h-4 shrink-0" />
                 Payment History
               </button>
+              {hasModeratorRole && (
+                <button
+                  type="button"
+                  onClick={() => setTenantTab('maintenance')}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    tenantTab === 'maintenance'
+                      ? 'bg-teal-50 text-teal-800'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <Wrench className="w-4 h-4 shrink-0" />
+                  Maintain Cost
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setTenantTab('unit')}
@@ -391,7 +460,6 @@ function AppShell() {
 
       {/* Main Content Shell */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Top Header */}
         <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -486,6 +554,7 @@ function AppShell() {
                         ['overview', 'Approval Queue'],
                         ['ledger', 'Monthly Ledger'],
                         ['matrix', 'All-Month Record'],
+                        ['maintenance', 'Maintain Cost'],
                         ['units', 'Units & Tenants'],
                       ] as const
                     ).map(([id, label]) => (
@@ -511,6 +580,9 @@ function AppShell() {
                       [
                         ['submit', 'Submit Payment'],
                         ['history', 'Payment History'],
+                        ...(hasModeratorRole
+                          ? ([['maintenance', 'Maintain Cost']] as const)
+                          : []),
                         ['unit', 'My Unit Details'],
                       ] as const
                     ).map(([id, label]) => (
@@ -558,6 +630,7 @@ function AppShell() {
               units={units}
               memberships={ownerMemberships}
               paymentRequests={ownerRequests}
+              maintenanceCosts={ownerMaintenanceCosts}
               loading={loadingData}
               showCreateProperty={showCreateProperty}
               onSetShowCreateProperty={setShowCreateProperty}
@@ -569,6 +642,7 @@ function AppShell() {
               onChangeTab={setTenantTab}
               memberships={tenantMemberships}
               paymentRequests={tenantRequests}
+              maintenanceCosts={tenantMaintenanceCosts}
               loading={loadingData}
             />
           )}

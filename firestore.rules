@@ -70,7 +70,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'name', 'address', 'ownerId', 'ownerName', 'accessCode',
           'currency', 'unitCount', 'defaultRent', 'defaultGas', 'defaultWasa',
-          'createdAt', 'updatedAt'
+          'defaultServiceCharge', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == propertyId
@@ -84,6 +84,7 @@ service cloud.firestore {
         && isNonNegNumber(data.defaultRent, 10000000)
         && isNonNegNumber(data.defaultGas, 1000000)
         && isNonNegNumber(data.defaultWasa, 1000000)
+        && (!('defaultServiceCharge' in data) || isNonNegNumber(data.defaultServiceCharge, 1000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -120,8 +121,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'propertyId', 'ownerId', 'unitNumber', 'familyName',
-          'expectedRent', 'expectedGas', 'expectedWasa', 'sortOrder',
-          'createdAt', 'updatedAt'
+          'expectedRent', 'expectedGas', 'expectedWasa', 'expectedServiceCharge',
+          'sortOrder', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == unitId
@@ -132,6 +133,7 @@ service cloud.firestore {
         && isNonNegNumber(data.expectedRent, 10000000)
         && isNonNegNumber(data.expectedGas, 1000000)
         && isNonNegNumber(data.expectedWasa, 1000000)
+        && (!('expectedServiceCharge' in data) || isNonNegNumber(data.expectedServiceCharge, 1000000))
         && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -146,7 +148,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'propertyId', 'propertyName', 'ownerId', 'ownerName',
           'tenantUid', 'tenantName', 'unitNumber', 'familyName',
-          'currency', 'accessCode', 'status', 'createdAt', 'updatedAt'
+          'currency', 'accessCode', 'role', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidMembershipId(data.id)
         && data.id == membershipId
@@ -160,6 +162,7 @@ service cloud.firestore {
         && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 80
         && isValidCurrency(data.currency)
         && isValidCodeId(data.accessCode)
+        && (!('role' in data) || (data.role is string && data.role in ['tenant', 'moderator', 'admin']))
         && data.status is string && data.status in ['active', 'removed']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -175,7 +178,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'propertyId', 'propertyName', 'ownerId', 'tenantUid', 'tenantName',
           'unitNumber', 'familyName', 'billingMonth', 'rentAmount', 'gasAmount',
-          'wasaAmount', 'totalAmount', 'currency', 'paymentMethod', 'note',
+          'wasaAmount', 'serviceChargeAmount', 'totalAmount', 'currency', 'paymentMethod', 'note',
           'ownerNote', 'status', 'recordedDate', 'requestedAt', 'reviewedAt'
         ])
         && isValidId(data.id)
@@ -194,7 +197,10 @@ service cloud.firestore {
         && (data.totalAmount is int || data.totalAmount is float)
         && data.totalAmount > 0
         && data.totalAmount <= 12000000
-        && math.abs(data.totalAmount - (data.rentAmount + data.gasAmount + data.wasaAmount)) < 0.01
+        && (
+          (!('serviceChargeAmount' in data) && math.abs(data.totalAmount - (data.rentAmount + data.gasAmount + data.wasaAmount)) < 0.01) ||
+          (('serviceChargeAmount' in data) && isNonNegNumber(data.serviceChargeAmount, 1000000) && math.abs(data.totalAmount - (data.rentAmount + data.gasAmount + data.wasaAmount + data.serviceChargeAmount)) < 0.01)
+        )
         && isValidCurrency(data.currency)
         && data.paymentMethod is string && data.paymentMethod in ['Cash', 'Bank Transfer', 'bKash', 'Nagad', 'Check', 'Other']
         && data.note is string && data.note.size() <= 300
@@ -207,6 +213,55 @@ service cloud.firestore {
           (data.status == 'rejected' && data.reviewedAt is timestamp && data.recordedDate == '') ||
           (data.status == 'accepted' && data.reviewedAt is timestamp && data.recordedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
         );
+    }
+
+    function isValidMaintenanceCost(data, costId) {
+      return data.keys().hasAll([
+          'id', 'propertyId', 'propertyName', 'ownerId', 'submittedByUid',
+          'submittedByName', 'submittedByRole', 'unitNumber', 'category',
+          'title', 'amount', 'currency', 'expenseDate', 'billingMonth',
+          'note', 'ownerNote', 'receiptDataUrl', 'receiptName', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'propertyId', 'propertyName', 'ownerId', 'submittedByUid',
+          'submittedByName', 'submittedByRole', 'unitNumber', 'category',
+          'title', 'amount', 'currency', 'expenseDate', 'billingMonth',
+          'note', 'ownerNote', 'receiptDataUrl', 'receiptName', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == costId
+        && isValidId(data.propertyId)
+        && data.propertyName is string && data.propertyName.size() >= 1 && data.propertyName.size() <= 100
+        && isValidId(data.ownerId)
+        && isValidId(data.submittedByUid)
+        && data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 80
+        && data.submittedByRole is string && data.submittedByRole in ['owner', 'admin', 'moderator']
+        && data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 50
+        && data.category is string && data.category in [
+          'Electric Meter Recharge',
+          'WASA Bill',
+          'Gas Bill',
+          'Lift & Generator',
+          'Cleaning & Security',
+          'Repair & Maintenance',
+          'Other'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0 && data.amount <= 10000000
+        && isValidCurrency(data.currency)
+        && data.expenseDate is string && data.expenseDate.size() == 10 && data.expenseDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.billingMonth is string && data.billingMonth.size() == 7 && data.billingMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.note is string && data.note.size() <= 500
+        && data.ownerNote is string && data.ownerNote.size() <= 300
+        && data.receiptDataUrl is string && data.receiptDataUrl.size() <= 280000
+        && (data.receiptDataUrl == '' || data.receiptDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        && data.receiptName is string && data.receiptName.size() <= 120
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // -------------------------------------------------------------------------
@@ -255,7 +310,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'address', 'ownerName', 'accessCode', 'currency',
-          'unitCount', 'defaultRent', 'defaultGas', 'defaultWasa', 'updatedAt'
+          'unitCount', 'defaultRent', 'defaultGas', 'defaultWasa',
+          'defaultServiceCharge', 'updatedAt'
         ]);
       allow delete: if isVerified()
         && isValidId(propertyId)
@@ -311,7 +367,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'unitNumber', 'familyName', 'expectedRent', 'expectedGas', 'expectedWasa', 'sortOrder', 'updatedAt'
+          'unitNumber', 'familyName', 'expectedRent', 'expectedGas', 'expectedWasa',
+          'expectedServiceCharge', 'sortOrder', 'updatedAt'
         ]);
       allow delete: if isVerified()
         && isValidId(unitId)
@@ -332,6 +389,7 @@ service cloud.firestore {
         && isValidMembership(incoming(), membershipId)
         && incoming().tenantUid == request.auth.uid
         && membershipId == (incoming().propertyId + '_' + request.auth.uid)
+        && (!('role' in incoming()) || incoming().role == 'tenant')
         && incoming().status == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -350,17 +408,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Tenant updates their own unit/family label while active
+          // Action 1: Tenant updates their own unit/family label while active (cannot change role)
           (
             existing().tenantUid == request.auth.uid
             && existing().status == 'active'
             && incoming().status == 'active'
             && incoming().diff(existing()).affectedKeys().hasOnly(['tenantName', 'unitNumber', 'familyName', 'updatedAt'])
           ) ||
-          // Action 2: Owner updates unit assignment or removes/reactivates tenant membership
+          // Action 2: Owner updates unit assignment, assigns moderator/admin role, or removes tenant membership
           (
             existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['unitNumber', 'familyName', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['unitNumber', 'familyName', 'role', 'status', 'updatedAt'])
           )
         );
       allow delete: if isVerified()
@@ -420,6 +478,10 @@ service cloud.firestore {
         && incoming().rentAmount == existing().rentAmount
         && incoming().gasAmount == existing().gasAmount
         && incoming().wasaAmount == existing().wasaAmount
+        && (
+          (!('serviceChargeAmount' in existing()) && !('serviceChargeAmount' in incoming())) ||
+          (('serviceChargeAmount' in existing()) && ('serviceChargeAmount' in incoming()) && incoming().serviceChargeAmount == existing().serviceChargeAmount)
+        )
         && incoming().totalAmount == existing().totalAmount
         && incoming().currency == existing().currency
         && incoming().paymentMethod == existing().paymentMethod
@@ -431,6 +493,76 @@ service cloud.firestore {
         && isValidId(requestId)
         && existing().status == 'pending'
         && existing().tenantUid == request.auth.uid;
+    }
+
+    match /maintenanceCosts/{costId} {
+      allow get: if isSignedIn() && isValidId(costId) && (
+        existing().ownerId == request.auth.uid ||
+        existing().submittedByUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.submittedByUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(costId)
+        && isValidMaintenanceCost(incoming(), costId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Assigned Moderator or Admin renter submits a maintenance cost with optional receipt
+          (
+            incoming().submittedByUid == request.auth.uid
+            && incoming().submittedByRole in ['moderator', 'admin']
+            && incoming().status == 'pending'
+            && incoming().ownerNote == ''
+            && exists(/databases/$(database)/documents/memberships/$(incoming().propertyId + '_' + request.auth.uid))
+            && get(/databases/$(database)/documents/memberships/$(incoming().propertyId + '_' + request.auth.uid)).data.status == 'active'
+            && get(/databases/$(database)/documents/memberships/$(incoming().propertyId + '_' + request.auth.uid)).data.ownerId == incoming().ownerId
+            && get(/databases/$(database)/documents/memberships/$(incoming().propertyId + '_' + request.auth.uid)).data.role == incoming().submittedByRole
+          ) ||
+          // Action 2: Property Owner directly logs an approved maintenance cost
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().submittedByUid == request.auth.uid
+            && incoming().submittedByRole == 'owner'
+            && incoming().status == 'approved'
+            && exists(/databases/$(database)/documents/properties/$(incoming().propertyId))
+            && get(/databases/$(database)/documents/properties/$(incoming().propertyId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(costId)
+        && isValidMaintenanceCost(incoming(), costId)
+        && existing().status == 'pending'
+        && existing().ownerId == request.auth.uid
+        && incoming().status in ['approved', 'rejected']
+        && incoming().id == existing().id
+        && incoming().propertyId == existing().propertyId
+        && incoming().propertyName == existing().propertyName
+        && incoming().ownerId == existing().ownerId
+        && incoming().submittedByUid == existing().submittedByUid
+        && incoming().submittedByName == existing().submittedByName
+        && incoming().submittedByRole == existing().submittedByRole
+        && incoming().unitNumber == existing().unitNumber
+        && incoming().category == existing().category
+        && incoming().title == existing().title
+        && incoming().amount == existing().amount
+        && incoming().currency == existing().currency
+        && incoming().expenseDate == existing().expenseDate
+        && incoming().billingMonth == existing().billingMonth
+        && incoming().note == existing().note
+        && incoming().receiptDataUrl == existing().receiptDataUrl
+        && incoming().receiptName == existing().receiptName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ownerNote', 'updatedAt']);
+      allow delete: if isVerified()
+        && isValidId(costId)
+        && (
+          existing().ownerId == request.auth.uid ||
+          (existing().submittedByUid == request.auth.uid && existing().status == 'pending')
+        );
     }
   }
 }

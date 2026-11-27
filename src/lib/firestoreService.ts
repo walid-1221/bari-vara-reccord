@@ -13,6 +13,8 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   type AccessCodeDoc,
   type CurrencyCode,
+  type MaintenanceCategory,
+  type MemberRole,
   type MembershipDoc,
   type PaymentMethod,
   type PropertyDoc,
@@ -103,6 +105,7 @@ export interface CreatePropertyInput {
   defaultRent: number;
   defaultGas: number;
   defaultWasa: number;
+  defaultServiceCharge: number;
   unitNamingStyle: 'flat' | 'unit';
 }
 
@@ -119,6 +122,7 @@ export async function createPropertyWithUnits(
   const defaultRent = sanitizeNumber(input.defaultRent, LIMITS.RENT_MAX);
   const defaultGas = sanitizeNumber(input.defaultGas, LIMITS.BILL_MAX);
   const defaultWasa = sanitizeNumber(input.defaultWasa, LIMITS.BILL_MAX);
+  const defaultServiceCharge = sanitizeNumber(input.defaultServiceCharge, LIMITS.BILL_MAX);
 
   if (!name) {
     throw new Error('Property name is required.');
@@ -150,6 +154,7 @@ export async function createPropertyWithUnits(
     defaultRent,
     defaultGas,
     defaultWasa,
+    defaultServiceCharge,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -181,6 +186,7 @@ export async function createPropertyWithUnits(
       expectedRent: defaultRent,
       expectedGas: defaultGas,
       expectedWasa: defaultWasa,
+      expectedServiceCharge: defaultServiceCharge,
       sortOrder: i + 1,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -203,7 +209,6 @@ export async function regeneratePropertyAccessCode(
   const newCode = generateAccessCode(8);
   const batch = writeBatch(db);
 
-  // Deactivate old code if it exists
   const oldCodeRef = doc(db, 'accessCodes', property.accessCode);
   batch.update(oldCodeRef, {
     isActive: false,
@@ -273,6 +278,7 @@ export async function updateUnitDetails(
     expectedRent: number;
     expectedGas: number;
     expectedWasa: number;
+    expectedServiceCharge: number;
   },
 ): Promise<void> {
   const path = `units/${unit.id}`;
@@ -286,6 +292,7 @@ export async function updateUnitDetails(
       expectedRent: sanitizeNumber(updates.expectedRent, LIMITS.RENT_MAX),
       expectedGas: sanitizeNumber(updates.expectedGas, LIMITS.BILL_MAX),
       expectedWasa: sanitizeNumber(updates.expectedWasa, LIMITS.BILL_MAX),
+      expectedServiceCharge: sanitizeNumber(updates.expectedServiceCharge, LIMITS.BILL_MAX),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -300,6 +307,7 @@ export async function addPropertyUnit(
   expectedRent: number,
   expectedGas: number,
   expectedWasa: number,
+  expectedServiceCharge: number,
   nextSortOrder: number,
   currentUnitNames: string[],
 ): Promise<void> {
@@ -317,6 +325,7 @@ export async function addPropertyUnit(
     expectedRent: sanitizeNumber(expectedRent, LIMITS.RENT_MAX),
     expectedGas: sanitizeNumber(expectedGas, LIMITS.BILL_MAX),
     expectedWasa: sanitizeNumber(expectedWasa, LIMITS.BILL_MAX),
+    expectedServiceCharge: sanitizeNumber(expectedServiceCharge, LIMITS.BILL_MAX),
     sortOrder: Math.min(nextSortOrder, 100),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -428,6 +437,7 @@ export async function joinPropertyWithCode(
       familyName: cleanFamily,
       currency: accessCodeDoc.currency,
       accessCode: accessCodeDoc.code,
+      role: 'tenant',
       status: 'active',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -461,11 +471,27 @@ export async function updateMembershipUnit(
   }
 }
 
+export async function updateMembershipRole(
+  membershipId: string,
+  role: MemberRole,
+): Promise<void> {
+  const path = `memberships/${membershipId}`;
+  try {
+    await updateDoc(doc(db, 'memberships', membershipId), {
+      role,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export interface SubmitPaymentInput {
   billingMonth: string;
   rentAmount: number;
   gasAmount: number;
   wasaAmount: number;
+  serviceChargeAmount: number;
   paymentMethod: PaymentMethod;
   note: string;
 }
@@ -485,7 +511,9 @@ export async function submitTenantPaymentRequest(
   const rentAmount = sanitizeNumber(input.rentAmount, LIMITS.RENT_MAX);
   const gasAmount = sanitizeNumber(input.gasAmount, LIMITS.BILL_MAX);
   const wasaAmount = sanitizeNumber(input.wasaAmount, LIMITS.BILL_MAX);
-  const totalAmount = Math.round((rentAmount + gasAmount + wasaAmount) * 100) / 100;
+  const serviceChargeAmount = sanitizeNumber(input.serviceChargeAmount, LIMITS.BILL_MAX);
+  const totalAmount =
+    Math.round((rentAmount + gasAmount + wasaAmount + serviceChargeAmount) * 100) / 100;
 
   if (totalAmount <= 0 || totalAmount > LIMITS.TOTAL_MAX) {
     throw new Error('Total payment amount must be greater than zero.');
@@ -505,6 +533,7 @@ export async function submitTenantPaymentRequest(
       rentAmount,
       gasAmount,
       wasaAmount,
+      serviceChargeAmount,
       totalAmount,
       currency: membership.currency,
       paymentMethod: input.paymentMethod,
@@ -529,6 +558,7 @@ export interface DirectOwnerPaymentInput {
   rentAmount: number;
   gasAmount: number;
   wasaAmount: number;
+  serviceChargeAmount: number;
   paymentMethod: PaymentMethod;
   note: string;
 }
@@ -551,7 +581,9 @@ export async function recordDirectOwnerPayment(
   const rentAmount = sanitizeNumber(input.rentAmount, LIMITS.RENT_MAX);
   const gasAmount = sanitizeNumber(input.gasAmount, LIMITS.BILL_MAX);
   const wasaAmount = sanitizeNumber(input.wasaAmount, LIMITS.BILL_MAX);
-  const totalAmount = Math.round((rentAmount + gasAmount + wasaAmount) * 100) / 100;
+  const serviceChargeAmount = sanitizeNumber(input.serviceChargeAmount, LIMITS.BILL_MAX);
+  const totalAmount =
+    Math.round((rentAmount + gasAmount + wasaAmount + serviceChargeAmount) * 100) / 100;
 
   if (totalAmount <= 0 || totalAmount > LIMITS.TOTAL_MAX) {
     throw new Error('Total amount must be greater than zero.');
@@ -574,6 +606,7 @@ export async function recordDirectOwnerPayment(
       rentAmount,
       gasAmount,
       wasaAmount,
+      serviceChargeAmount,
       totalAmount,
       currency: property.currency,
       paymentMethod: input.paymentMethod,
@@ -614,6 +647,165 @@ export async function cancelPendingPaymentRequest(requestId: string): Promise<vo
   const path = `paymentRequests/${requestId}`;
   try {
     await deleteDoc(doc(db, 'paymentRequests', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance Cost Operations
+// ---------------------------------------------------------------------------
+
+export interface SubmitMaintenanceCostInput {
+  category: MaintenanceCategory;
+  title: string;
+  amount: number;
+  expenseDate: string;
+  note: string;
+  receiptDataUrl: string;
+  receiptName: string;
+}
+
+export async function submitModeratorMaintenanceCost(
+  user: User,
+  membership: MembershipDoc,
+  input: SubmitMaintenanceCostInput,
+): Promise<string> {
+  const costId = generateDocId('maint');
+  const path = `maintenanceCosts/${costId}`;
+
+  const role = membership.role;
+  if (role !== 'moderator' && role !== 'admin') {
+    throw new Error('Only an assigned Moderator or Admin can submit maintenance costs.');
+  }
+
+  const title = clampString(input.title, LIMITS.TITLE_MAX);
+  if (!title) {
+    throw new Error('Please enter a short description of the cost.');
+  }
+
+  const amount = sanitizeNumber(input.amount, LIMITS.RENT_MAX);
+  if (amount <= 0) {
+    throw new Error('Maintenance cost amount must be greater than zero.');
+  }
+
+  const expenseDate = PATTERNS.DATE.test(input.expenseDate)
+    ? input.expenseDate
+    : getTodayDateKey();
+  const billingMonth = expenseDate.slice(0, 7);
+
+  if (input.receiptDataUrl.length > LIMITS.RECEIPT_URL_MAX) {
+    throw new Error('Receipt image exceeds maximum allowed size.');
+  }
+
+  try {
+    await setDoc(doc(collection(db, 'maintenanceCosts'), costId), {
+      id: costId,
+      propertyId: membership.propertyId,
+      propertyName: membership.propertyName,
+      ownerId: membership.ownerId,
+      submittedByUid: user.uid,
+      submittedByName: membership.tenantName,
+      submittedByRole: role,
+      unitNumber: membership.unitNumber,
+      category: input.category,
+      title,
+      amount,
+      currency: membership.currency,
+      expenseDate,
+      billingMonth,
+      note: clampString(input.note, LIMITS.MAINT_NOTE_MAX),
+      ownerNote: '',
+      receiptDataUrl: input.receiptDataUrl,
+      receiptName: clampString(input.receiptName, LIMITS.RECEIPT_NAME_MAX),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return costId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function recordOwnerMaintenanceCost(
+  user: User,
+  property: PropertyDoc,
+  input: SubmitMaintenanceCostInput,
+): Promise<string> {
+  const costId = generateDocId('maint');
+  const path = `maintenanceCosts/${costId}`;
+
+  const title = clampString(input.title, LIMITS.TITLE_MAX);
+  if (!title) {
+    throw new Error('Please enter a short description of the cost.');
+  }
+
+  const amount = sanitizeNumber(input.amount, LIMITS.RENT_MAX);
+  if (amount <= 0) {
+    throw new Error('Maintenance cost amount must be greater than zero.');
+  }
+
+  const expenseDate = PATTERNS.DATE.test(input.expenseDate)
+    ? input.expenseDate
+    : getTodayDateKey();
+  const billingMonth = expenseDate.slice(0, 7);
+
+  if (input.receiptDataUrl.length > LIMITS.RECEIPT_URL_MAX) {
+    throw new Error('Receipt image exceeds maximum allowed size.');
+  }
+
+  try {
+    await setDoc(doc(collection(db, 'maintenanceCosts'), costId), {
+      id: costId,
+      propertyId: property.id,
+      propertyName: property.name,
+      ownerId: user.uid,
+      submittedByUid: user.uid,
+      submittedByName: property.ownerName,
+      submittedByRole: 'owner',
+      unitNumber: 'Owner',
+      category: input.category,
+      title,
+      amount,
+      currency: property.currency,
+      expenseDate,
+      billingMonth,
+      note: clampString(input.note, LIMITS.MAINT_NOTE_MAX),
+      ownerNote: 'Recorded directly by owner',
+      receiptDataUrl: input.receiptDataUrl,
+      receiptName: clampString(input.receiptName, LIMITS.RECEIPT_NAME_MAX),
+      status: 'approved',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return costId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function reviewMaintenanceCost(
+  costId: string,
+  decision: 'approved' | 'rejected',
+  ownerNote: string,
+): Promise<void> {
+  const path = `maintenanceCosts/${costId}`;
+  try {
+    await updateDoc(doc(db, 'maintenanceCosts', costId), {
+      status: decision,
+      ownerNote: clampString(ownerNote, LIMITS.NOTE_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMaintenanceCost(costId: string): Promise<void> {
+  const path = `maintenanceCosts/${costId}`;
+  try {
+    await deleteDoc(doc(db, 'maintenanceCosts', costId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

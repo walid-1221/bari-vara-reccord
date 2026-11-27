@@ -8,27 +8,36 @@ import {
   Clock,
   Copy,
   Download,
+  Image as ImageIcon,
   KeyRound,
   Plus,
   RefreshCw,
   Search,
+  Shield,
   Trash2,
+  Upload,
   UserCheck,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import {
   addPropertyUnit,
   createPropertyWithUnits,
+  deleteMaintenanceCost,
   deletePropertyUnit,
   recordDirectOwnerPayment,
+  recordOwnerMaintenanceCost,
   regeneratePropertyAccessCode,
+  reviewMaintenanceCost,
   reviewPaymentRequest,
   syncAccessCodeUnitNames,
+  updateMembershipRole,
   updateMembershipUnit,
   updateUnitDetails,
 } from '../lib/firestoreService';
 import {
+  compressReceiptImage,
   CURRENCIES,
   type CurrencyCode,
   formatDateLabel,
@@ -37,6 +46,10 @@ import {
   getCurrentMonthKey,
   getTodayDateKey,
   LIMITS,
+  MAINTENANCE_CATEGORIES,
+  type MaintenanceCategory,
+  type MaintenanceCostDoc,
+  type MemberRole,
   type MembershipDoc,
   PAYMENT_METHODS,
   type PaymentMethod,
@@ -47,7 +60,7 @@ import {
   type UnitDoc,
 } from '../types/ledger';
 
-export type OwnerTab = 'overview' | 'ledger' | 'matrix' | 'units';
+export type OwnerTab = 'overview' | 'ledger' | 'matrix' | 'maintenance' | 'units';
 
 interface OwnerDashboardProps {
   user: User;
@@ -59,6 +72,7 @@ interface OwnerDashboardProps {
   units: UnitDoc[];
   memberships: MembershipDoc[];
   paymentRequests: PaymentRequestDoc[];
+  maintenanceCosts: MaintenanceCostDoc[];
   loading: boolean;
   showCreateProperty: boolean;
   onSetShowCreateProperty: (open: boolean) => void;
@@ -74,6 +88,7 @@ export function OwnerDashboard({
   units,
   memberships,
   paymentRequests,
+  maintenanceCosts,
   loading,
   showCreateProperty,
   onSetShowCreateProperty,
@@ -93,6 +108,7 @@ export function OwnerDashboard({
   const [newPropRent, setNewPropRent] = useState('15000');
   const [newPropGas, setNewPropGas] = useState('1080');
   const [newPropWasa, setNewPropWasa] = useState('850');
+  const [newPropServiceCharge, setNewPropServiceCharge] = useState('1000');
   const [creatingProp, setCreatingProp] = useState(false);
   const [createPropError, setCreatePropError] = useState<string | null>(null);
 
@@ -107,10 +123,12 @@ export function OwnerDashboard({
     rent: number;
     gas: number;
     wasa: number;
+    serviceCharge: number;
   } | null>(null);
   const [directRent, setDirectRent] = useState('');
   const [directGas, setDirectGas] = useState('');
   const [directWasa, setDirectWasa] = useState('');
+  const [directServiceCharge, setDirectServiceCharge] = useState('');
   const [directMethod, setDirectMethod] = useState<PaymentMethod>('Cash');
   const [directDate, setDirectDate] = useState(getTodayDateKey());
   const [directNote, setDirectNote] = useState('');
@@ -123,6 +141,7 @@ export function OwnerDashboard({
   const [editRent, setEditRent] = useState('');
   const [editGas, setEditGas] = useState('');
   const [editWasa, setEditWasa] = useState('');
+  const [editServiceCharge, setEditServiceCharge] = useState('');
   const [savingUnitId, setSavingUnitId] = useState<string | null>(null);
 
   // Add unit state
@@ -132,10 +151,34 @@ export function OwnerDashboard({
   const [addUnitRent, setAddUnitRent] = useState('');
   const [addUnitGas, setAddUnitGas] = useState('');
   const [addUnitWasa, setAddUnitWasa] = useState('');
+  const [addUnitServiceCharge, setAddUnitServiceCharge] = useState('');
   const [addingUnit, setAddingUnit] = useState(false);
 
-  // Regenerating code state
+  // Regenerating code & role change state
   const [regeneratingCode, setRegeneratingCode] = useState(false);
+  const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+
+  // Maintenance cost state
+  const [maintScope, setMaintScope] = useState<'month' | 'all'>('month');
+  const [maintOwnerNotes, setMaintOwnerNotes] = useState<Record<string, string>>({});
+  const [reviewingMaintId, setReviewingMaintId] = useState<string | null>(null);
+  const [showAddMaintModal, setShowAddMaintModal] = useState(false);
+  const [maintCategory, setMaintCategory] = useState<MaintenanceCategory>('Electric Meter Recharge');
+  const [maintTitle, setMaintTitle] = useState('');
+  const [maintAmount, setMaintAmount] = useState('');
+  const [maintDate, setMaintDate] = useState(getTodayDateKey());
+  const [maintNote, setMaintNote] = useState('');
+  const [maintReceiptUrl, setMaintReceiptUrl] = useState('');
+  const [maintReceiptName, setMaintReceiptName] = useState('');
+  const [maintReceiptError, setMaintReceiptError] = useState<string | null>(null);
+  const [savingMaint, setSavingMaint] = useState(false);
+
+  // Lightbox receipt preview
+  const [previewReceipt, setPreviewReceipt] = useState<{
+    url: string;
+    name: string;
+    title: string;
+  } | null>(null);
 
   const propUnits = useMemo(() => {
     if (!selectedProperty) return [];
@@ -160,6 +203,36 @@ export function OwnerDashboard({
       .sort((a, b) => (b.requestedAt?.seconds ?? 0) - (a.requestedAt?.seconds ?? 0));
   }, [paymentRequests, selectedProperty]);
 
+  const propMaintenanceCosts = useMemo(() => {
+    if (!selectedProperty) return [];
+    return maintenanceCosts
+      .filter((c) => c.propertyId === selectedProperty.id)
+      .slice()
+      .sort((a, b) => {
+        const d = b.expenseDate.localeCompare(a.expenseDate);
+        if (d !== 0) return d;
+        return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+      });
+  }, [maintenanceCosts, selectedProperty]);
+
+  const pendingMaintenanceCosts = useMemo(
+    () => propMaintenanceCosts.filter((c) => c.status === 'pending'),
+    [propMaintenanceCosts],
+  );
+
+  const monthApprovedMaintenanceTotal = useMemo(
+    () =>
+      propMaintenanceCosts
+        .filter((c) => c.status === 'approved' && c.billingMonth === selectedMonth)
+        .reduce((s, c) => s + c.amount, 0),
+    [propMaintenanceCosts, selectedMonth],
+  );
+
+  const displayedMaintenanceCosts = useMemo(() => {
+    if (maintScope === 'all') return propMaintenanceCosts;
+    return propMaintenanceCosts.filter((c) => c.billingMonth === selectedMonth);
+  }, [propMaintenanceCosts, maintScope, selectedMonth]);
+
   const pendingRequests = useMemo(
     () => propRequests.filter((r) => r.status === 'pending'),
     [propRequests],
@@ -181,7 +254,6 @@ export function OwnerDashboard({
     [propRequests, selectedMonth],
   );
 
-  // Build unit-by-unit monthly status rows
   const monthlyUnitRows = useMemo(() => {
     const matchedRequestIds = new Set<string>();
     const rows = propUnits.map((unit) => {
@@ -208,6 +280,10 @@ export function OwnerDashboard({
       const rentPaid = accepted.reduce((s, r) => s + r.rentAmount, 0);
       const gasPaid = accepted.reduce((s, r) => s + r.gasAmount, 0);
       const wasaPaid = accepted.reduce((s, r) => s + r.wasaAmount, 0);
+      const serviceChargePaid = accepted.reduce(
+        (s, r) => s + (r.serviceChargeAmount ?? 0),
+        0,
+      );
       const totalPaid = accepted.reduce((s, r) => s + r.totalAmount, 0);
       const latestRecordedDate =
         accepted.length > 0 ? accepted[0].recordedDate : '';
@@ -229,13 +305,13 @@ export function OwnerDashboard({
         rentPaid,
         gasPaid,
         wasaPaid,
+        serviceChargePaid,
         totalPaid,
         latestRecordedDate,
         status,
       };
     });
 
-    // Include any requests for units not yet in propUnits
     const unmatchedAccepted = monthAcceptedRequests.filter(
       (r) => !matchedRequestIds.has(r.id),
     );
@@ -261,6 +337,7 @@ export function OwnerDashboard({
           expectedRent: selectedProperty?.defaultRent || 0,
           expectedGas: selectedProperty?.defaultGas || 0,
           expectedWasa: selectedProperty?.defaultWasa || 0,
+          expectedServiceCharge: selectedProperty?.defaultServiceCharge || 0,
           sortOrder: 999,
           createdAt: acc[0]?.requestedAt || pend[0]?.requestedAt,
           updatedAt: acc[0]?.requestedAt || pend[0]?.requestedAt,
@@ -272,6 +349,7 @@ export function OwnerDashboard({
         rentPaid: acc.reduce((s, r) => s + r.rentAmount, 0),
         gasPaid: acc.reduce((s, r) => s + r.gasAmount, 0),
         wasaPaid: acc.reduce((s, r) => s + r.wasaAmount, 0),
+        serviceChargePaid: acc.reduce((s, r) => s + (r.serviceChargeAmount ?? 0), 0),
         totalPaid: acc.reduce((s, r) => s + r.totalAmount, 0),
         latestRecordedDate: acc[0]?.recordedDate || '',
         status: acc.length > 0 ? 'paid' : 'pending',
@@ -309,9 +387,10 @@ export function OwnerDashboard({
         rent: acc.rent + r.rentAmount,
         gas: acc.gas + r.gasAmount,
         wasa: acc.wasa + r.wasaAmount,
+        serviceCharge: acc.serviceCharge + (r.serviceChargeAmount ?? 0),
         total: acc.total + r.totalAmount,
       }),
-      { rent: 0, gas: 0, wasa: 0, total: 0 },
+      { rent: 0, gas: 0, wasa: 0, serviceCharge: 0, total: 0 },
     );
   }, [monthAcceptedRequests]);
 
@@ -320,7 +399,6 @@ export function OwnerDashboard({
     [monthlyUnitRows],
   );
 
-  // All-Month Matrix data for selectedYear
   const availableYears = useMemo(() => {
     const years = new Set<string>([String(new Date().getFullYear())]);
     propRequests.forEach((r) => {
@@ -360,6 +438,7 @@ export function OwnerDashboard({
         defaultRent: Number(newPropRent) || 0,
         defaultGas: Number(newPropGas) || 0,
         defaultWasa: Number(newPropWasa) || 0,
+        defaultServiceCharge: Number(newPropServiceCharge) || 0,
         unitNamingStyle: newPropNaming,
       });
       onSelectProperty(created.id);
@@ -393,11 +472,13 @@ export function OwnerDashboard({
     rent: number,
     gas: number,
     wasa: number,
+    serviceCharge: number,
   ) {
-    setDirectModalUnit({ unitNumber, familyName, rent, gas, wasa });
+    setDirectModalUnit({ unitNumber, familyName, rent, gas, wasa, serviceCharge });
     setDirectRent(String(rent));
     setDirectGas(String(gas));
     setDirectWasa(String(wasa));
+    setDirectServiceCharge(String(serviceCharge));
     setDirectDate(getTodayDateKey());
     setDirectMethod('Cash');
     setDirectNote('');
@@ -416,6 +497,7 @@ export function OwnerDashboard({
         rentAmount: Number(directRent) || 0,
         gasAmount: Number(directGas) || 0,
         wasaAmount: Number(directWasa) || 0,
+        serviceChargeAmount: Number(directServiceCharge) || 0,
         paymentMethod: directMethod,
         note: directNote,
       });
@@ -458,6 +540,7 @@ export function OwnerDashboard({
         expectedRent: Number(editRent) || 0,
         expectedGas: Number(editGas) || 0,
         expectedWasa: Number(editWasa) || 0,
+        expectedServiceCharge: Number(editServiceCharge) || 0,
       });
       if (selectedProperty) {
         const updatedList = propUnits.map((u) =>
@@ -483,6 +566,7 @@ export function OwnerDashboard({
         Number(addUnitRent) || selectedProperty.defaultRent,
         Number(addUnitGas) || selectedProperty.defaultGas,
         Number(addUnitWasa) || selectedProperty.defaultWasa,
+        Number(addUnitServiceCharge) || (selectedProperty.defaultServiceCharge ?? 0),
         propUnits.length + 1,
         propUnits.map((u) => u.unitNumber),
       );
@@ -502,6 +586,67 @@ export function OwnerDashboard({
     await deletePropertyUnit(selectedProperty, unit.id, remaining);
   }
 
+  async function handleRoleChange(membershipId: string, role: MemberRole) {
+    setUpdatingRoleId(membershipId);
+    try {
+      await updateMembershipRole(membershipId, role);
+    } finally {
+      setUpdatingRoleId(null);
+    }
+  }
+
+  async function handleMaintReceiptFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    setMaintReceiptError(null);
+    if (!file) return;
+    try {
+      const { dataUrl, fileName } = await compressReceiptImage(file);
+      setMaintReceiptUrl(dataUrl);
+      setMaintReceiptName(fileName);
+    } catch (err) {
+      setMaintReceiptError(err instanceof Error ? err.message : 'Unable to attach receipt image.');
+    }
+  }
+
+  async function handleSaveOwnerMaintenance(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedProperty) return;
+    setSavingMaint(true);
+    try {
+      await recordOwnerMaintenanceCost(user, selectedProperty, {
+        category: maintCategory,
+        title: maintTitle,
+        amount: Number(maintAmount) || 0,
+        expenseDate: maintDate,
+        note: maintNote,
+        receiptDataUrl: maintReceiptUrl,
+        receiptName: maintReceiptName,
+      });
+      setMaintTitle('');
+      setMaintAmount('');
+      setMaintNote('');
+      setMaintReceiptUrl('');
+      setMaintReceiptName('');
+      setShowAddMaintModal(false);
+    } finally {
+      setSavingMaint(false);
+    }
+  }
+
+  async function handleReviewMaint(costId: string, decision: 'approved' | 'rejected') {
+    setReviewingMaintId(costId);
+    try {
+      await reviewMaintenanceCost(costId, decision, maintOwnerNotes[costId] || '');
+      setMaintOwnerNotes((prev) => {
+        const next = { ...prev };
+        delete next[costId];
+        return next;
+      });
+    } finally {
+      setReviewingMaintId(null);
+    }
+  }
+
   function exportMonthCsv() {
     if (!selectedProperty) return;
     const headers = [
@@ -514,6 +659,7 @@ export function OwnerDashboard({
       'Rent',
       'Gas',
       'WASA',
+      'Service Charge',
       'Total',
     ];
     const lines = monthlyUnitRows.map((row) =>
@@ -527,6 +673,7 @@ export function OwnerDashboard({
         row.rentPaid,
         row.gasPaid,
         row.wasaPaid,
+        row.serviceChargePaid,
         row.totalPaid,
       ]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
@@ -582,7 +729,7 @@ export function OwnerDashboard({
                 : 'Create another property'}
             </h2>
             <p className="text-sm text-slate-600">
-              Set the number of family units (pre-configured for 11 families) and generate a unique access code to share with your tenants.
+              Set the number of family units (pre-configured for 11 families), default monthly bills &amp; service charge, and generate a unique access code.
             </p>
           </div>
 
@@ -698,33 +845,46 @@ export function OwnerDashboard({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Default Gas
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max={LIMITS.BILL_MAX}
-                  value={newPropGas}
-                  onChange={(e) => setNewPropGas(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Default WASA
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max={LIMITS.BILL_MAX}
-                  value={newPropWasa}
-                  onChange={(e) => setNewPropWasa(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-                />
-              </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                Default Service Charge
+              </label>
+              <input
+                type="number"
+                min="0"
+                max={LIMITS.BILL_MAX}
+                value={newPropServiceCharge}
+                onChange={(e) => setNewPropServiceCharge(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                Default Gas Bill
+              </label>
+              <input
+                type="number"
+                min="0"
+                max={LIMITS.BILL_MAX}
+                value={newPropGas}
+                onChange={(e) => setNewPropGas(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                Default WASA Bill
+              </label>
+              <input
+                type="number"
+                min="0"
+                max={LIMITS.BILL_MAX}
+                value={newPropWasa}
+                onChange={(e) => setNewPropWasa(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+              />
             </div>
           </div>
 
@@ -779,7 +939,6 @@ export function OwnerDashboard({
           </div>
         </div>
 
-        {/* Access Code Share Box */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-3 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-lg">
             <KeyRound className="w-4 h-4 text-teal-700 shrink-0" />
@@ -807,7 +966,7 @@ export function OwnerDashboard({
           <button
             type="button"
             onClick={() => onChangeTab('overview')}
-            className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               activeTab === 'overview'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -818,7 +977,7 @@ export function OwnerDashboard({
           <button
             type="button"
             onClick={() => onChangeTab('ledger')}
-            className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               activeTab === 'ledger'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -829,7 +988,7 @@ export function OwnerDashboard({
           <button
             type="button"
             onClick={() => onChangeTab('matrix')}
-            className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               activeTab === 'matrix'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -839,8 +998,19 @@ export function OwnerDashboard({
           </button>
           <button
             type="button"
+            onClick={() => onChangeTab('maintenance')}
+            className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'maintenance'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Maintain Cost {pendingMaintenanceCosts.length > 0 ? `(${pendingMaintenanceCosts.length})` : ''}
+          </button>
+          <button
+            type="button"
             onClick={() => onChangeTab('units')}
-            className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               activeTab === 'units'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -850,8 +1020,7 @@ export function OwnerDashboard({
           </button>
         </div>
 
-        {/* Month switcher for overview/ledger */}
-        {(activeTab === 'overview' || activeTab === 'ledger') && (
+        {(activeTab === 'overview' || activeTab === 'ledger' || activeTab === 'maintenance') && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -879,7 +1048,7 @@ export function OwnerDashboard({
         )}
       </div>
 
-      {/* KPI Strip */}
+      {/* KPI Strip for Overview / Ledger */}
       {(activeTab === 'overview' || activeTab === 'ledger') && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -895,12 +1064,17 @@ export function OwnerDashboard({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <p className="text-xs text-slate-500">Gas &amp; WASA Collected</p>
+            <p className="text-xs text-slate-500">Gas, WASA &amp; Service Charge</p>
             <p className="font-mono tabular-nums text-2xl font-bold text-slate-900 mt-1">
-              {formatMoney(monthTotals.gas + monthTotals.wasa, selectedProperty.currency)}
+              {formatMoney(
+                monthTotals.gas + monthTotals.wasa + monthTotals.serviceCharge,
+                selectedProperty.currency,
+              )}
             </p>
             <p className="font-mono tabular-nums text-xs text-slate-500 mt-1">
-              Gas {formatMoney(monthTotals.gas, selectedProperty.currency)} · WASA {formatMoney(monthTotals.wasa, selectedProperty.currency)}
+              Gas {formatMoney(monthTotals.gas, selectedProperty.currency)} · WASA{' '}
+              {formatMoney(monthTotals.wasa, selectedProperty.currency)} · Svc{' '}
+              {formatMoney(monthTotals.serviceCharge, selectedProperty.currency)}
             </p>
           </div>
 
@@ -910,7 +1084,8 @@ export function OwnerDashboard({
               {paidUnitCount} / {monthlyUnitRows.length}
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              {Math.max(0, monthlyUnitRows.length - paidUnitCount)} unpaid in {formatMonthLabel(selectedMonth)}
+              {Math.max(0, monthlyUnitRows.length - paidUnitCount)} unpaid in{' '}
+              {formatMonthLabel(selectedMonth)}
             </p>
           </div>
 
@@ -959,7 +1134,11 @@ export function OwnerDashboard({
                   All caught up — no pending tenant requests
                 </p>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Share access code <span className="font-mono font-semibold text-slate-800">{selectedProperty.accessCode}</span> with your families so they can submit rent, gas, and WASA payments, or record a cash payment directly in the Monthly Ledger.
+                  Share access code{' '}
+                  <span className="font-mono font-semibold text-slate-800">
+                    {selectedProperty.accessCode}
+                  </span>{' '}
+                  with your families so they can submit rent, gas, WASA, and service charge payments.
                 </p>
               </div>
             ) : (
@@ -991,7 +1170,8 @@ export function OwnerDashboard({
                         <span className="font-mono tabular-nums text-xs text-slate-600">
                           Rent {formatMoney(req.rentAmount, req.currency)} · Gas{' '}
                           {formatMoney(req.gasAmount, req.currency)} · WASA{' '}
-                          {formatMoney(req.wasaAmount, req.currency)}
+                          {formatMoney(req.wasaAmount, req.currency)} · Service{' '}
+                          {formatMoney(req.serviceChargeAmount ?? 0, req.currency)}
                         </span>
                         <span className="text-xs text-slate-500">
                           via {req.paymentMethod}
@@ -1105,6 +1285,7 @@ export function OwnerDashboard({
                   <th className="py-3 px-4 text-right">Rent</th>
                   <th className="py-3 px-4 text-right">Gas</th>
                   <th className="py-3 px-4 text-right">WASA</th>
+                  <th className="py-3 px-4 text-right">Service</th>
                   <th className="py-3 px-4 text-right">Total Paid</th>
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
@@ -1128,7 +1309,8 @@ export function OwnerDashboard({
                       {row.status === 'pending' && (
                         <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
                           <Clock className="w-4 h-4" />
-                          Pending ({formatMoney(row.pending[0].totalAmount, selectedProperty.currency)})
+                          Pending (
+                          {formatMoney(row.pending[0].totalAmount, selectedProperty.currency)})
                         </span>
                       )}
                       {row.status === 'unpaid' && (
@@ -1151,6 +1333,11 @@ export function OwnerDashboard({
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                       {row.wasaPaid > 0
                         ? formatMoney(row.wasaPaid, selectedProperty.currency)
+                        : '—'}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {row.serviceChargePaid > 0
+                        ? formatMoney(row.serviceChargePaid, selectedProperty.currency)
                         : '—'}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
@@ -1178,6 +1365,8 @@ export function OwnerDashboard({
                               row.unit.expectedRent,
                               row.unit.expectedGas,
                               row.unit.expectedWasa,
+                              row.unit.expectedServiceCharge ??
+                                (selectedProperty.defaultServiceCharge ?? 0),
                             )
                           }
                           className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-100 rounded-md cursor-pointer"
@@ -1203,6 +1392,9 @@ export function OwnerDashboard({
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
                     {formatMoney(monthTotals.wasa, selectedProperty.currency)}
                   </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                    {formatMoney(monthTotals.serviceCharge, selectedProperty.currency)}
+                  </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-teal-800">
                     {formatMoney(monthTotals.total, selectedProperty.currency)}
                   </td>
@@ -1224,7 +1416,7 @@ export function OwnerDashboard({
                   12-Month Collection Matrix ({selectedYear})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Every accepted rent, gas, and WASA payment recorded across all 12 months.
+                  Every accepted rent, gas, WASA, and service charge payment recorded across all 12 months.
                 </p>
               </div>
               <select
@@ -1334,7 +1526,6 @@ export function OwnerDashboard({
             </div>
           </div>
 
-          {/* Chronological Accepted Payment Log */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="p-5 border-b border-slate-200">
               <h3 className="font-display text-base font-semibold text-slate-900">
@@ -1356,6 +1547,7 @@ export function OwnerDashboard({
                       <th className="py-3 px-4 text-right">Rent</th>
                       <th className="py-3 px-4 text-right">Gas</th>
                       <th className="py-3 px-4 text-right">WASA</th>
+                      <th className="py-3 px-4 text-right">Service</th>
                       <th className="py-3 px-4 text-right">Total</th>
                       <th className="py-3 px-4">Method</th>
                     </tr>
@@ -1384,6 +1576,9 @@ export function OwnerDashboard({
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                           {formatMoney(r.wasaAmount, r.currency)}
                         </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                          {formatMoney(r.serviceChargeAmount ?? 0, r.currency)}
+                        </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700">
                           {formatMoney(r.totalAmount, r.currency)}
                         </td>
@@ -1398,7 +1593,316 @@ export function OwnerDashboard({
         </div>
       )}
 
-      {/* TAB 4: UNITS & TENANTS */}
+      {/* TAB 4: MAINTAIN COST */}
+      {activeTab === 'maintenance' && (
+        <div className="space-y-6">
+          {/* Maintenance Summary Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">
+                Service Charge Collected ({formatMonthLabel(selectedMonth)})
+              </p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-slate-900 mt-1">
+                {formatMoney(monthTotals.serviceCharge, selectedProperty.currency)}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">
+                Approved Maintain Cost ({formatMonthLabel(selectedMonth)})
+              </p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-slate-900 mt-1">
+                {formatMoney(monthApprovedMaintenanceTotal, selectedProperty.currency)}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Service Balance</p>
+              <p
+                className={`font-mono tabular-nums text-2xl font-bold mt-1 ${
+                  monthTotals.serviceCharge - monthApprovedMaintenanceTotal >= 0
+                    ? 'text-emerald-700'
+                    : 'text-red-700'
+                }`}
+              >
+                {formatMoney(
+                  monthTotals.serviceCharge - monthApprovedMaintenanceTotal,
+                  selectedProperty.currency,
+                )}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Pending Moderator Entries</p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-amber-700 mt-1">
+                {pendingMaintenanceCosts.length}
+              </p>
+              <p className="font-mono tabular-nums text-xs text-slate-500 mt-1">
+                {formatMoney(
+                  pendingMaintenanceCosts.reduce((s, c) => s + c.amount, 0),
+                  selectedProperty.currency,
+                )}{' '}
+                to review
+              </p>
+            </div>
+          </div>
+
+          {/* Pending Submissions from Moderators / Admins */}
+          {pendingMaintenanceCosts.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="p-5 border-b border-slate-200">
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Maintenance Cost Reports from Moderators &amp; Admins
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Review submitted electric meter recharges, WASA bills, receipts, and notes before approving into the maintenance ledger.
+                </p>
+              </div>
+              <div className="divide-y divide-slate-200">
+                {pendingMaintenanceCosts.map((cost) => (
+                  <div
+                    key={cost.id}
+                    className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                  >
+                    <div className="space-y-1.5 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="font-semibold text-slate-900">{cost.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{formatDateLabel(cost.expenseDate)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          By {cost.submittedByName} ({cost.unitNumber} · {cost.submittedByRole})
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-baseline gap-4 pt-1">
+                        <span className="font-mono tabular-nums text-xl font-bold text-slate-900">
+                          {formatMoney(cost.amount, cost.currency)}
+                        </span>
+                        <span className="text-sm font-medium text-slate-800">{cost.title}</span>
+                      </div>
+
+                      {cost.note && (
+                        <p className="text-xs text-slate-600">
+                          Message to owner: &ldquo;{cost.note}&rdquo;
+                        </p>
+                      )}
+
+                      {cost.receiptDataUrl && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewReceipt({
+                                url: cost.receiptDataUrl,
+                                name: cost.receiptName || 'Receipt',
+                                title: `${cost.category} — ${formatMoney(cost.amount, cost.currency)}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-md cursor-pointer"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            View Uploaded Receipt {cost.receiptName ? `(${cost.receiptName})` : ''}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+                      <input
+                        type="text"
+                        value={maintOwnerNotes[cost.id] || ''}
+                        onChange={(e) =>
+                          setMaintOwnerNotes((prev) => ({
+                            ...prev,
+                            [cost.id]: e.target.value,
+                          }))
+                        }
+                        maxLength={LIMITS.NOTE_MAX}
+                        placeholder="Optional owner note..."
+                        className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg w-full sm:w-44"
+                      />
+                      <button
+                        type="button"
+                        disabled={reviewingMaintId === cost.id}
+                        onClick={() => void handleReviewMaint(cost.id, 'approved')}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Approve Cost
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reviewingMaintId === cost.id}
+                        onClick={() => void handleReviewMaint(cost.id, 'rejected')}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-sm font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Maintain Cost Ledger */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Building Maintenance Cost Ledger
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Assign a Moderator or Admin in Units &amp; Tenants so a trusted renter can log meter recharges, WASA bills, and upload receipts.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setMaintScope('month')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                      maintScope === 'month'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    {formatMonthLabel(selectedMonth)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMaintScope('all')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                      maintScope === 'all'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    All Months
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMaintDate(getTodayDateKey());
+                    setMaintReceiptError(null);
+                    setShowAddMaintModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Maintain Cost
+                </button>
+              </div>
+            </div>
+
+            {displayedMaintenanceCosts.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <Wrench className="w-8 h-8 text-slate-400 mx-auto" />
+                <p className="text-sm font-medium text-slate-900">
+                  No maintenance costs recorded for{' '}
+                  {maintScope === 'month' ? formatMonthLabel(selectedMonth) : 'this property'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  Log an expense directly or assign a renter as Moderator / Admin in Units &amp; Tenants.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                      <th className="py-3 px-4">Date</th>
+                      <th className="py-3 px-4">Category &amp; Details</th>
+                      <th className="py-3 px-4">Submitted By</th>
+                      <th className="py-3 px-4">Receipt</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {displayedMaintenanceCosts.map((c) => (
+                      <tr key={c.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                          {formatDateLabel(c.expenseDate)}
+                        </td>
+                        <td className="py-3 px-4 max-w-xs">
+                          <div className="font-medium text-slate-900">{c.title}</div>
+                          <div className="text-xs text-slate-500">{c.category}</div>
+                          {c.note && (
+                            <div className="text-xs text-slate-600 mt-0.5">{c.note}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                          <div>{c.submittedByName}</div>
+                          <div className="text-slate-500">
+                            {c.unitNumber} · {c.submittedByRole}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {c.receiptDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewReceipt({
+                                  url: c.receiptDataUrl,
+                                  name: c.receiptName || 'Receipt',
+                                  title: `${c.title} (${formatDateLabel(c.expenseDate)})`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              View Receipt
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap text-xs">
+                          {c.status === 'approved' && (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Approved
+                            </span>
+                          )}
+                          {c.status === 'pending' && (
+                            <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                              <Clock className="w-3.5 h-3.5" />
+                              Pending
+                            </span>
+                          )}
+                          {c.status === 'rejected' && (
+                            <span className="inline-flex items-center gap-1 text-red-700 font-medium">
+                              <XCircle className="w-3.5 h-3.5" />
+                              Declined
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                          {formatMoney(c.amount, c.currency)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => void deleteMaintenanceCost(c.id)}
+                            aria-label="Delete maintenance cost"
+                            className="text-slate-400 hover:text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: UNITS & TENANTS */}
       {activeTab === 'units' && (
         <div className="space-y-6">
           {/* Access Code Management */}
@@ -1408,7 +1912,11 @@ export function OwnerDashboard({
                 Property Invitation Code
               </h2>
               <p className="text-sm text-slate-600">
-                Give code <span className="font-mono font-semibold text-slate-900">{selectedProperty.accessCode}</span> to your rental families so they can log in and submit rent, gas, and WASA payment requests.
+                Give code{' '}
+                <span className="font-mono font-semibold text-slate-900">
+                  {selectedProperty.accessCode}
+                </span>{' '}
+                to your rental families so they can log in and submit rent, gas, WASA, and service charge payment requests.
               </p>
             </div>
             <div className="flex items-center gap-3 shrink-0">
@@ -1417,7 +1925,11 @@ export function OwnerDashboard({
                 onClick={() => void handleCopyCode()}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
               >
-                {copiedCode ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
+                {copiedCode ? (
+                  <Check className="w-4 h-4 text-emerald-700" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
                 {copiedCode ? 'Copied' : 'Copy Code'}
               </button>
               <button
@@ -1432,6 +1944,88 @@ export function OwnerDashboard({
             </div>
           </div>
 
+          {/* Connected Tenant Accounts + Moderator / Admin Assignment */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-start justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-teal-700" />
+                  <h3 className="font-display text-base font-semibold text-slate-900">
+                    Connected Tenant Accounts &amp; Moderator Roles ({propMemberships.length})
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Assign a trusted renter as <span className="font-medium text-slate-700">Moderator</span> or{' '}
+                  <span className="font-medium text-slate-700">Admin</span> so they can submit maintenance cost data (electric meter recharge, WASA bill, receipts, and notes) to you.
+                </p>
+              </div>
+            </div>
+            {propMemberships.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">
+                No tenants have joined with code{' '}
+                <span className="font-mono font-semibold">{selectedProperty.accessCode}</span> yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {propMemberships.map((m) => {
+                  const currentRole: MemberRole = m.role || 'tenant';
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-medium text-slate-900 flex flex-wrap items-center gap-2">
+                          <span>{m.tenantName}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-mono text-slate-700">{m.unitNumber}</span>
+                          {currentRole !== 'tenant' && (
+                            <>
+                              <span className="text-slate-400">·</span>
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-teal-700">
+                                <Shield className="w-3.5 h-3.5" />
+                                {currentRole === 'admin' ? 'Admin' : 'Moderator'}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500">{m.familyName}</div>
+                      </div>
+
+                      <div className="flex items-center gap-3 self-start sm:self-center">
+                        <label className="text-xs text-slate-500 flex items-center gap-2">
+                          <span>Role</span>
+                          <select
+                            value={currentRole}
+                            disabled={updatingRoleId === m.id}
+                            onChange={(e) =>
+                              void handleRoleChange(m.id, e.target.value as MemberRole)
+                            }
+                            className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-800"
+                          >
+                            <option value="tenant">Tenant</option>
+                            <option value="moderator">Moderator (Maintain Cost)</option>
+                            <option value="admin">Admin (Maintain Cost)</option>
+                          </select>
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateMembershipUnit(m.id, m.unitNumber, m.familyName, 'removed')
+                          }
+                          className="text-xs font-medium text-red-700 hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* Family Units Roster */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between gap-4">
@@ -1440,7 +2034,7 @@ export function OwnerDashboard({
                   Family Units ({propUnits.length})
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Customize flat numbers, family names, and expected monthly rent, gas, and WASA amounts.
+                  Customize flat numbers, family names, and expected monthly rent, gas, WASA, and service charge amounts.
                 </p>
               </div>
               {propUnits.length < LIMITS.UNIT_COUNT_MAX && (
@@ -1452,6 +2046,9 @@ export function OwnerDashboard({
                     setAddUnitRent(String(selectedProperty.defaultRent));
                     setAddUnitGas(String(selectedProperty.defaultGas));
                     setAddUnitWasa(String(selectedProperty.defaultWasa));
+                    setAddUnitServiceCharge(
+                      String(selectedProperty.defaultServiceCharge ?? 0),
+                    );
                     setShowAddUnit(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
@@ -1465,7 +2062,7 @@ export function OwnerDashboard({
             {showAddUnit && (
               <form
                 onSubmit={(e) => void handleAddUnit(e)}
-                className="p-5 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+                className="p-5 bg-slate-50 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-7 gap-3 items-end"
               >
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">Unit</label>
@@ -1516,6 +2113,16 @@ export function OwnerDashboard({
                     className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Service</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={addUnitServiceCharge}
+                    onChange={(e) => setAddUnitServiceCharge(e.target.value)}
+                    className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="submit"
@@ -1527,7 +2134,7 @@ export function OwnerDashboard({
                   <button
                     type="button"
                     onClick={() => setShowAddUnit(false)}
-                    className="px-2.5 py-1.5 text-xs text-slate-600 cursor-pointer"
+                    className="px-2 py-1.5 text-xs text-slate-600 cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1541,9 +2148,10 @@ export function OwnerDashboard({
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                     <th className="py-3 px-4">Unit</th>
                     <th className="py-3 px-4">Family Name</th>
-                    <th className="py-3 px-4 text-right">Expected Rent</th>
-                    <th className="py-3 px-4 text-right">Expected Gas</th>
-                    <th className="py-3 px-4 text-right">Expected WASA</th>
+                    <th className="py-3 px-4 text-right">Rent</th>
+                    <th className="py-3 px-4 text-right">Gas</th>
+                    <th className="py-3 px-4 text-right">WASA</th>
+                    <th className="py-3 px-4 text-right">Service Charge</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1558,7 +2166,7 @@ export function OwnerDashboard({
                               type="text"
                               value={editUnitNumber}
                               onChange={(e) => setEditUnitNumber(e.target.value)}
-                              className="px-2.5 py-1 text-sm border border-slate-300 rounded w-28"
+                              className="px-2.5 py-1 text-sm border border-slate-300 rounded w-24"
                             />
                           ) : (
                             <span className="font-mono font-semibold text-slate-900">
@@ -1572,7 +2180,7 @@ export function OwnerDashboard({
                               type="text"
                               value={editFamilyName}
                               onChange={(e) => setEditFamilyName(e.target.value)}
-                              className="px-2.5 py-1 text-sm border border-slate-300 rounded w-40"
+                              className="px-2.5 py-1 text-sm border border-slate-300 rounded w-36"
                             />
                           ) : (
                             <span className="text-slate-700">{unit.familyName || '—'}</span>
@@ -1617,6 +2225,22 @@ export function OwnerDashboard({
                             formatMoney(unit.expectedWasa, selectedProperty.currency)
                           )}
                         </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                          {isEditing ? (
+                            <input
+                              type="number"
+                              min="0"
+                              value={editServiceCharge}
+                              onChange={(e) => setEditServiceCharge(e.target.value)}
+                              className="px-2 py-1 text-sm border border-slate-300 rounded w-20 text-right"
+                            />
+                          ) : (
+                            formatMoney(
+                              unit.expectedServiceCharge ?? 0,
+                              selectedProperty.currency,
+                            )
+                          )}
+                        </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
                           {isEditing ? (
                             <div className="inline-flex items-center gap-2">
@@ -1647,6 +2271,9 @@ export function OwnerDashboard({
                                   setEditRent(String(unit.expectedRent));
                                   setEditGas(String(unit.expectedGas));
                                   setEditWasa(String(unit.expectedWasa));
+                                  setEditServiceCharge(
+                                    String(unit.expectedServiceCharge ?? 0),
+                                  );
                                 }}
                                 className="text-xs font-medium text-slate-700 hover:text-teal-700 cursor-pointer"
                               >
@@ -1671,47 +2298,6 @@ export function OwnerDashboard({
                 </tbody>
               </table>
             </div>
-          </div>
-
-          {/* Connected Tenant Accounts */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-teal-700" />
-              <h3 className="font-display text-base font-semibold text-slate-900">
-                Connected Tenant Accounts ({propMemberships.length})
-              </h3>
-            </div>
-            {propMemberships.length === 0 ? (
-              <p className="p-6 text-sm text-slate-500">
-                No tenants have joined with code <span className="font-mono font-semibold">{selectedProperty.accessCode}</span> yet.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-200">
-                {propMemberships.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm"
-                  >
-                    <div>
-                      <div className="font-medium text-slate-900">
-                        {m.tenantName} <span className="text-slate-400">·</span>{' '}
-                        <span className="font-mono text-slate-700">{m.unitNumber}</span>
-                      </div>
-                      <div className="text-xs text-slate-500">{m.familyName}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void updateMembershipUnit(m.id, m.unitNumber, m.familyName, 'removed')
-                      }
-                      className="text-xs font-medium text-red-700 hover:underline self-start sm:self-center cursor-pointer"
-                    >
-                      Remove Access
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -1741,7 +2327,7 @@ export function OwnerDashboard({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Rent</label>
                 <input
@@ -1750,6 +2336,19 @@ export function OwnerDashboard({
                   step="any"
                   value={directRent}
                   onChange={(e) => setDirectRent(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Service Charge
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={directServiceCharge}
+                  onChange={(e) => setDirectServiceCharge(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
                 />
               </div>
@@ -1791,9 +2390,7 @@ export function OwnerDashboard({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Method
-                </label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Method</label>
                 <select
                   value={directMethod}
                   onChange={(e) => setDirectMethod(e.target.value as PaymentMethod)}
@@ -1828,7 +2425,8 @@ export function OwnerDashboard({
                 {formatMoney(
                   (Number(directRent) || 0) +
                     (Number(directGas) || 0) +
-                    (Number(directWasa) || 0),
+                    (Number(directWasa) || 0) +
+                    (Number(directServiceCharge) || 0),
                   selectedProperty.currency,
                 )}
               </span>
@@ -1841,6 +2439,204 @@ export function OwnerDashboard({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Owner Add Maintenance Cost Modal */}
+      {showAddMaintModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSaveOwnerMaintenance(e)}
+            className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4 shadow-lg max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-slate-900">
+                  Record Maintenance Cost
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Log a building expense directly to {selectedProperty.name}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddMaintModal(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Cost Category
+                </label>
+                <select
+                  value={maintCategory}
+                  onChange={(e) => setMaintCategory(e.target.value as MaintenanceCategory)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {MAINTENANCE_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
+                <input
+                  type="date"
+                  value={maintDate}
+                  onChange={(e) => setMaintDate(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Description
+                </label>
+                <input
+                  type="text"
+                  value={maintTitle}
+                  onChange={(e) => setMaintTitle(e.target.value)}
+                  maxLength={LIMITS.TITLE_MAX}
+                  placeholder="e.g. Electric meter recharge"
+                  required
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Amount ({selectedProperty.currency})
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max={LIMITS.RENT_MAX}
+                  step="any"
+                  value={maintAmount}
+                  onChange={(e) => setMaintAmount(e.target.value)}
+                  placeholder="3000"
+                  required
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Additional Note (Optional)
+              </label>
+              <textarea
+                rows={2}
+                value={maintNote}
+                onChange={(e) => setMaintNote(e.target.value)}
+                maxLength={LIMITS.MAINT_NOTE_MAX}
+                placeholder="Meter number, invoice note, or details..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg resize-none"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Receipt Photo (Optional)
+              </label>
+              <label className="flex items-center justify-center gap-2 px-4 py-3 border border-dashed border-slate-300 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer">
+                <Upload className="w-4 h-4 text-teal-700" />
+                <span>{maintReceiptName || 'Upload payment receipt image (JPG/PNG)'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleMaintReceiptFile(e)}
+                  className="hidden"
+                />
+              </label>
+              {maintReceiptError && (
+                <p className="text-xs text-red-700">{maintReceiptError}</p>
+              )}
+              {maintReceiptUrl && (
+                <div className="flex items-center justify-between gap-3 p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                  <img
+                    src={maintReceiptUrl}
+                    alt="Receipt preview"
+                    className="h-14 w-14 object-cover rounded border border-slate-200"
+                  />
+                  <span className="text-xs text-slate-600 truncate flex-1">
+                    {maintReceiptName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMaintReceiptUrl('');
+                      setMaintReceiptName('');
+                    }}
+                    className="text-xs text-red-700 hover:underline cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setShowAddMaintModal(false)}
+                className="px-4 py-2 text-sm text-slate-600 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingMaint}
+                className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+              >
+                {savingMaint ? 'Saving...' : 'Save Maintenance Cost'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Receipt Lightbox Modal */}
+      {previewReceipt && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4"
+          onClick={() => setPreviewReceipt(null)}
+        >
+          <div
+            className="bg-white rounded-xl max-w-2xl w-full overflow-hidden border border-slate-200 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 truncate">
+                  {previewReceipt.title}
+                </p>
+                <p className="text-xs text-slate-500 truncate">{previewReceipt.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewReceipt(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={previewReceipt.url}
+                alt={previewReceipt.name}
+                className="max-w-full max-h-[68vh] object-contain rounded"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

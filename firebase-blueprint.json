@@ -90,6 +90,9 @@
         "defaultWasa": {
           "type": "number"
         },
+        "defaultServiceCharge": {
+          "type": "number"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -223,6 +226,9 @@
         "expectedWasa": {
           "type": "number"
         },
+        "expectedServiceCharge": {
+          "type": "number"
+        },
         "sortOrder": {
           "type": "number"
         },
@@ -251,7 +257,7 @@
     },
     "Membership": {
       "title": "Membership",
-      "description": "Links an authenticated tenant to a property after validating the owner access code.",
+      "description": "Links an authenticated tenant to a property after validating the owner access code, with optional moderator/admin role.",
       "type": "object",
       "properties": {
         "id": {
@@ -313,6 +319,10 @@
           "maxLength": 12,
           "pattern": "^[A-Z0-9]+$"
         },
+        "role": {
+          "type": "string",
+          "enum": ["tenant", "moderator", "admin"]
+        },
         "status": {
           "type": "string",
           "enum": ["active", "removed"]
@@ -345,7 +355,7 @@
     },
     "PaymentRequest": {
       "title": "PaymentRequest",
-      "description": "Monthly rent, gas bill, and WASA bill payment submission and owner-accepted ledger entry.",
+      "description": "Monthly rent, gas bill, WASA bill, and service charge payment submission and owner-accepted ledger entry.",
       "type": "object",
       "properties": {
         "id": {
@@ -405,6 +415,9 @@
           "type": "number"
         },
         "wasaAmount": {
+          "type": "number"
+        },
+        "serviceChargeAmount": {
           "type": "number"
         },
         "totalAmount": {
@@ -470,6 +483,147 @@
         "requestedAt",
         "reviewedAt"
       ]
+    },
+    "MaintenanceCost": {
+      "title": "MaintenanceCost",
+      "description": "Building maintenance expenses (electric meter recharge, WASA bill, repairs) submitted by an assigned moderator/admin or owner with optional receipt image.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submittedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submittedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "submittedByRole": {
+          "type": "string",
+          "enum": ["owner", "admin", "moderator"]
+        },
+        "unitNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Electric Meter Recharge",
+            "WASA Bill",
+            "Gas Bill",
+            "Lift & Generator",
+            "Cleaning & Security",
+            "Repair & Maintenance",
+            "Other"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["BDT", "USD", "EUR", "GBP", "INR"]
+        },
+        "expenseDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "billingMonth": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "ownerNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "receiptDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 280000
+        },
+        "receiptName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "propertyId",
+        "propertyName",
+        "ownerId",
+        "submittedByUid",
+        "submittedByName",
+        "submittedByRole",
+        "unitNumber",
+        "category",
+        "title",
+        "amount",
+        "currency",
+        "expenseDate",
+        "billingMonth",
+        "note",
+        "ownerNote",
+        "receiptDataUrl",
+        "receiptName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -491,11 +645,15 @@
     },
     "/memberships/{membershipId}": {
       "schema": { "$ref": "#/entities/Membership" },
-      "description": "Active tenant memberships verified by access code."
+      "description": "Active tenant memberships verified by access code, including owner-assigned admin/moderator roles."
     },
     "/paymentRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PaymentRequest" },
-      "description": "Rent, Gas, and WASA payment requests and accepted monthly ledger records."
+      "description": "Rent, Gas, WASA, and Service Charge payment requests and accepted monthly ledger records."
+    },
+    "/maintenanceCosts/{costId}": {
+      "schema": { "$ref": "#/entities/MaintenanceCost" },
+      "description": "Building maintenance costs submitted by assigned moderators/admins or owners with optional receipt attachments."
     }
   }
 }
