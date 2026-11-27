@@ -99,6 +99,7 @@ export function OwnerDashboard({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'pending' | 'unpaid'>('all');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Create property form state
   const [newPropName, setNewPropName] = useState('');
@@ -455,6 +456,7 @@ export function OwnerDashboard({
   }
 
   async function handleReview(requestId: string, decision: 'accepted' | 'rejected') {
+    setActionError(null);
     setReviewingId(requestId);
     try {
       await reviewPaymentRequestApi(requestId, decision, ownerNotes[requestId] || '');
@@ -464,6 +466,8 @@ export function OwnerDashboard({
         return next;
       });
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to review payment request.');
     } finally {
       setReviewingId(null);
     }
@@ -490,6 +494,7 @@ export function OwnerDashboard({
   async function handleSaveDirectPayment(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedProperty || !directModalUnit) return;
+    setActionError(null);
     setSavingDirect(true);
     try {
       await recordDirectOwnerPaymentApi({
@@ -507,6 +512,8 @@ export function OwnerDashboard({
       });
       setDirectModalUnit(null);
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to record payment.');
     } finally {
       setSavingDirect(false);
     }
@@ -525,16 +532,20 @@ export function OwnerDashboard({
 
   async function handleRegenerateCode() {
     if (!selectedProperty) return;
+    setActionError(null);
     setRegeneratingCode(true);
     try {
       await regeneratePropertyAccessCodeApi(selectedProperty.id);
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to regenerate access code.');
     } finally {
       setRegeneratingCode(false);
     }
   }
 
   async function handleSaveUnit(unit: UnitDoc) {
+    setActionError(null);
     setSavingUnitId(unit.id);
     try {
       await updateUnitDetailsApi(unit.id, {
@@ -547,6 +558,8 @@ export function OwnerDashboard({
       });
       setEditingUnitId(null);
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to save unit changes.');
     } finally {
       setSavingUnitId(null);
     }
@@ -555,6 +568,7 @@ export function OwnerDashboard({
   async function handleAddUnit(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedProperty) return;
+    setActionError(null);
     setAddingUnit(true);
     try {
       await addPropertyUnitApi(selectedProperty.id, {
@@ -570,29 +584,44 @@ export function OwnerDashboard({
       setAddFamilyName('');
       setShowAddUnit(false);
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to add unit.');
     } finally {
       setAddingUnit(false);
     }
   }
 
   async function handleDeleteUnit(unit: UnitDoc) {
-    await deletePropertyUnitApi(unit.id);
-    await onRefresh();
+    setActionError(null);
+    try {
+      await deletePropertyUnitApi(unit.id);
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to delete unit.');
+    }
   }
 
   async function handleRoleChange(membershipId: string, role: MemberRole) {
+    setActionError(null);
     setUpdatingRoleId(membershipId);
     try {
       await updateMembershipApi(membershipId, { role });
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update member role.');
     } finally {
       setUpdatingRoleId(null);
     }
   }
 
   async function handleRemoveMember(membershipId: string) {
-    await updateMembershipApi(membershipId, { status: 'removed' });
-    await onRefresh();
+    setActionError(null);
+    try {
+      await updateMembershipApi(membershipId, { status: 'removed' });
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to remove tenant.');
+    }
   }
 
   async function handleMaintReceiptFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -611,6 +640,7 @@ export function OwnerDashboard({
   async function handleSaveOwnerMaintenance(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedProperty) return;
+    setActionError(null);
     setSavingMaint(true);
     try {
       await submitMaintenanceCostApi({
@@ -630,12 +660,15 @@ export function OwnerDashboard({
       setMaintReceiptName('');
       setShowAddMaintModal(false);
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to save maintenance cost.');
     } finally {
       setSavingMaint(false);
     }
   }
 
   async function handleReviewMaint(costId: string, decision: 'approved' | 'rejected') {
+    setActionError(null);
     setReviewingMaintId(costId);
     try {
       await reviewMaintenanceCostApi(costId, decision, maintOwnerNotes[costId] || '');
@@ -645,14 +678,21 @@ export function OwnerDashboard({
         return next;
       });
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to review maintenance cost.');
     } finally {
       setReviewingMaintId(null);
     }
   }
 
   async function handleDeleteMaint(costId: string) {
-    await deleteMaintenanceCostApi(costId);
-    await onRefresh();
+    setActionError(null);
+    try {
+      await deleteMaintenanceCostApi(costId);
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to delete maintenance cost.');
+    }
   }
 
   function exportMonthCsv() {
@@ -699,9 +739,8 @@ export function OwnerDashboard({
 
   if (loading) {
     return (
-      <div className="space-y-6">
-        <div className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        <div className="h-64 bg-white border border-slate-200 rounded-xl animate-pulse" />
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+        Loading property workspace...
       </div>
     );
   }
@@ -912,6 +951,19 @@ export function OwnerDashboard({
 
   return (
     <div className="space-y-6">
+      {actionError && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-4">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-xs font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Property Header & Access Code Strip */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">

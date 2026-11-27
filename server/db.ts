@@ -151,12 +151,23 @@ const globalForMongo = globalThis as typeof globalThis & {
   __rentledgerMongo?: CachedMongoState;
 };
 
+function readMongoUri(): string {
+  let uri = process.env.MONGODB_URI?.trim() || '';
+  if (
+    (uri.startsWith('"') && uri.endsWith('"')) ||
+    (uri.startsWith("'") && uri.endsWith("'"))
+  ) {
+    uri = uri.slice(1, -1).trim();
+  }
+  return uri;
+}
+
 export function isMongoConfigured(): boolean {
-  return Boolean(process.env.MONGODB_URI && process.env.MONGODB_URI.trim().length > 0);
+  return readMongoUri().length > 0;
 }
 
 async function getDb(): Promise<Db> {
-  const uri = process.env.MONGODB_URI?.trim();
+  const uri = readMongoUri();
   if (!uri) {
     throw new DatabaseNotConfiguredError();
   }
@@ -172,10 +183,14 @@ async function getDb(): Promise<Db> {
   if (!cache.clientPromise || cache.uri !== uri) {
     const client = new MongoClient(uri, {
       maxPoolSize: 10,
-      serverSelectionTimeoutMS: 8000,
+      serverSelectionTimeoutMS: 6000,
     });
     cache.uri = uri;
-    cache.clientPromise = client.connect();
+    cache.clientPromise = client.connect().catch((err) => {
+      cache.clientPromise = undefined;
+      cache.indexesReady = undefined;
+      throw err;
+    });
     cache.indexesReady = undefined;
   }
 
@@ -191,6 +206,50 @@ async function getDb(): Promise<Db> {
   await cache.indexesReady;
 
   return db;
+}
+
+export function classifyMongoError(err: unknown): { statusCode: number; message: string; code: string } | null {
+  if (!(err instanceof Error)) return null;
+  const name = err.name || '';
+  const msg = err.message || '';
+
+  if (name === 'MongoParseError' || msg.includes('Invalid scheme')) {
+    return {
+      statusCode: 503,
+      code: 'invalid_uri',
+      message:
+        'Invalid MONGODB_URI format. Ensure it starts with mongodb:// or mongodb+srv://.',
+    };
+  }
+  if (
+    msg.includes('bad auth') ||
+    msg.includes('Authentication failed') ||
+    name === 'MongoAPIError'
+  ) {
+    return {
+      statusCode: 503,
+      code: 'auth_failed',
+      message:
+        'MongoDB authentication failed. Check your database username and password in MONGODB_URI.',
+    };
+  }
+  if (
+    name === 'MongoServerSelectionError' ||
+    name === 'MongoNetworkError' ||
+    name === 'MongoNetworkTimeoutError' ||
+    msg.includes('querySrv') ||
+    msg.includes('ENOTFOUND') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ECONNREFUSED')
+  ) {
+    return {
+      statusCode: 503,
+      code: 'network_unreachable',
+      message:
+        'Unable to reach MongoDB server. Verify your cluster host and ensure Network Access allows connections (e.g. 0.0.0.0/0 in Atlas).',
+    };
+  }
+  return null;
 }
 
 async function ensureIndexes(db: Db): Promise<void> {

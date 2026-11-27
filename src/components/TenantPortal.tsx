@@ -143,6 +143,7 @@ export function TenantPortal({
   const [editUnitNumber, setEditUnitNumber] = useState('');
   const [editFamilyName, setEditFamilyName] = useState('');
   const [savingUnit, setSavingUnit] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const parsedRent = Number(rentAmount) || 0;
   const parsedGas = Number(gasAmount) || 0;
@@ -366,6 +367,7 @@ export function TenantPortal({
   async function handleSaveUnitEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!currentMembership) return;
+    setActionError(null);
     setSavingUnit(true);
     try {
       await updateMembershipApi(currentMembership.id, {
@@ -374,26 +376,37 @@ export function TenantPortal({
       });
       setEditingUnit(false);
       await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update unit details.');
     } finally {
       setSavingUnit(false);
     }
   }
 
   async function handleCancelRequest(requestId: string) {
-    await cancelPendingPaymentRequestApi(requestId);
-    await onRefresh();
+    setActionError(null);
+    try {
+      await cancelPendingPaymentRequestApi(requestId);
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to cancel payment request.');
+    }
   }
 
   async function handleDeleteMaintCost(costId: string) {
-    await deleteMaintenanceCostApi(costId);
-    await onRefresh();
+    setActionError(null);
+    try {
+      await deleteMaintenanceCostApi(costId);
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to delete maintenance cost.');
+    }
   }
 
   if (loading) {
     return (
-      <div className="space-y-6">
-        <div className="h-28 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        <div className="h-72 bg-white border border-slate-200 rounded-xl animate-pulse" />
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+        Loading tenant portal...
       </div>
     );
   }
@@ -567,6 +580,19 @@ export function TenantPortal({
 
   return (
     <div className="space-y-6">
+      {actionError && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-4">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-xs font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Property Header Strip */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1">

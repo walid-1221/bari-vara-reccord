@@ -9,6 +9,7 @@ import {
 } from './auth.ts';
 import {
   type AccessCodeRecord,
+  classifyMongoError,
   DatabaseNotConfiguredError,
   getCollections,
   isMongoConfigured,
@@ -180,14 +181,46 @@ export function createApiApp(): express.Express {
     next();
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      ok: true,
-      app: 'RentLedger',
-      database: 'mongodb',
-      dbConfigured: isMongoConfigured(),
-    });
-  });
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const dbConfigured = isMongoConfigured();
+      if (!dbConfigured) {
+        res.json({
+          ok: true,
+          app: 'RentLedger',
+          database: 'mongodb',
+          dbConfigured: false,
+          dbConnected: false,
+        });
+        return;
+      }
+
+      try {
+        await getCollections();
+        res.json({
+          ok: true,
+          app: 'RentLedger',
+          database: 'mongodb',
+          dbConfigured: true,
+          dbConnected: true,
+        });
+      } catch (err) {
+        const classified = classifyMongoError(err);
+        res.status(503).json({
+          ok: false,
+          app: 'RentLedger',
+          database: 'mongodb',
+          dbConfigured: true,
+          dbConnected: false,
+          code: classified?.code || 'db_error',
+          error:
+            classified?.message ||
+            (err instanceof Error ? err.name : 'MongoDB connection failed.'),
+        });
+      }
+    }),
+  );
 
   // --- Authentication Routes ---
 
@@ -1176,7 +1209,12 @@ export function createApiApp(): express.Express {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    console.error('Unhandled API error:', err);
+    const mongoErr = classifyMongoError(err);
+    if (mongoErr) {
+      res.status(mongoErr.statusCode).json({ error: mongoErr.message });
+      return;
+    }
+    console.error('Unhandled API error:', err instanceof Error ? err.name : err);
     res.status(500).json({ error: 'Internal server error.' });
   });
 
