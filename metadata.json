@@ -1,0 +1,6 @@
+{
+  "name": "RentLedger",
+  "description": "Property rent, gas bill, and WASA water bill ledger with owner access codes, tenant payment requests, and monthly approval records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

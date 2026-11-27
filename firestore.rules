@@ -1,0 +1,436 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMembershipId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCodeId(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidCurrency(currency) {
+      return currency is string && currency in ['BDT', 'USD', 'EUR', 'GBP', 'INR'];
+    }
+
+    function isNonNegNumber(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'preferredMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'preferredMode', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.preferredMode is string && data.preferredMode in ['owner', 'tenant']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProperty(data, propertyId) {
+      return data.keys().hasAll([
+          'id', 'name', 'address', 'ownerId', 'ownerName', 'accessCode',
+          'currency', 'unitCount', 'defaultRent', 'defaultGas', 'defaultWasa',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'address', 'ownerId', 'ownerName', 'accessCode',
+          'currency', 'unitCount', 'defaultRent', 'defaultGas', 'defaultWasa',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == propertyId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.address is string && data.address.size() <= 200
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && isValidCodeId(data.accessCode)
+        && isValidCurrency(data.currency)
+        && data.unitCount is int && data.unitCount >= 1 && data.unitCount <= 50
+        && isNonNegNumber(data.defaultRent, 10000000)
+        && isNonNegNumber(data.defaultGas, 1000000)
+        && isNonNegNumber(data.defaultWasa, 1000000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessCode(data, code) {
+      return data.keys().hasAll([
+          'code', 'propertyId', 'propertyName', 'ownerId', 'ownerName',
+          'currency', 'unitNames', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'propertyId', 'propertyName', 'ownerId', 'ownerName',
+          'currency', 'unitNames', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidCodeId(data.code)
+        && data.code == code
+        && isValidId(data.propertyId)
+        && data.propertyName is string && data.propertyName.size() >= 1 && data.propertyName.size() <= 100
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && isValidCurrency(data.currency)
+        && data.unitNames is list
+        && data.unitNames.size() <= 50
+        && (data.unitNames.size() == 0 || (data.unitNames[0] is string && data.unitNames[0].size() >= 1 && data.unitNames[0].size() <= 50))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnit(data, unitId) {
+      return data.keys().hasAll([
+          'id', 'propertyId', 'ownerId', 'unitNumber', 'familyName',
+          'expectedRent', 'expectedGas', 'expectedWasa', 'sortOrder',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'propertyId', 'ownerId', 'unitNumber', 'familyName',
+          'expectedRent', 'expectedGas', 'expectedWasa', 'sortOrder',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == unitId
+        && isValidId(data.propertyId)
+        && isValidId(data.ownerId)
+        && data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 50
+        && data.familyName is string && data.familyName.size() <= 80
+        && isNonNegNumber(data.expectedRent, 10000000)
+        && isNonNegNumber(data.expectedGas, 1000000)
+        && isNonNegNumber(data.expectedWasa, 1000000)
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMembership(data, membershipId) {
+      return data.keys().hasAll([
+          'id', 'propertyId', 'propertyName', 'ownerId', 'ownerName',
+          'tenantUid', 'tenantName', 'unitNumber', 'familyName',
+          'currency', 'accessCode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'propertyId', 'propertyName', 'ownerId', 'ownerName',
+          'tenantUid', 'tenantName', 'unitNumber', 'familyName',
+          'currency', 'accessCode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidMembershipId(data.id)
+        && data.id == membershipId
+        && isValidId(data.propertyId)
+        && data.propertyName is string && data.propertyName.size() >= 1 && data.propertyName.size() <= 100
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && isValidId(data.tenantUid)
+        && data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 80
+        && data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 50
+        && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 80
+        && isValidCurrency(data.currency)
+        && isValidCodeId(data.accessCode)
+        && data.status is string && data.status in ['active', 'removed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'propertyId', 'propertyName', 'ownerId', 'tenantUid', 'tenantName',
+          'unitNumber', 'familyName', 'billingMonth', 'rentAmount', 'gasAmount',
+          'wasaAmount', 'totalAmount', 'currency', 'paymentMethod', 'note',
+          'ownerNote', 'status', 'recordedDate', 'requestedAt', 'reviewedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'propertyId', 'propertyName', 'ownerId', 'tenantUid', 'tenantName',
+          'unitNumber', 'familyName', 'billingMonth', 'rentAmount', 'gasAmount',
+          'wasaAmount', 'totalAmount', 'currency', 'paymentMethod', 'note',
+          'ownerNote', 'status', 'recordedDate', 'requestedAt', 'reviewedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == requestId
+        && isValidId(data.propertyId)
+        && data.propertyName is string && data.propertyName.size() >= 1 && data.propertyName.size() <= 100
+        && isValidId(data.ownerId)
+        && isValidId(data.tenantUid)
+        && data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 80
+        && data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 50
+        && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 80
+        && data.billingMonth is string && data.billingMonth.size() == 7 && data.billingMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && isNonNegNumber(data.rentAmount, 10000000)
+        && isNonNegNumber(data.gasAmount, 1000000)
+        && isNonNegNumber(data.wasaAmount, 1000000)
+        && (data.totalAmount is int || data.totalAmount is float)
+        && data.totalAmount > 0
+        && data.totalAmount <= 12000000
+        && math.abs(data.totalAmount - (data.rentAmount + data.gasAmount + data.wasaAmount)) < 0.01
+        && isValidCurrency(data.currency)
+        && data.paymentMethod is string && data.paymentMethod in ['Cash', 'Bank Transfer', 'bKash', 'Nagad', 'Check', 'Other']
+        && data.note is string && data.note.size() <= 300
+        && data.ownerNote is string && data.ownerNote.size() <= 300
+        && data.status is string && data.status in ['pending', 'accepted', 'rejected']
+        && data.recordedDate is string && data.recordedDate.size() <= 10
+        && data.requestedAt is timestamp
+        && (
+          (data.status == 'pending' && data.reviewedAt == null && data.recordedDate == '') ||
+          (data.status == 'rejected' && data.reviewedAt is timestamp && data.recordedDate == '') ||
+          (data.status == 'accepted' && data.reviewedAt is timestamp && data.recordedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredMode', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /properties/{propertyId} {
+      allow get: if isSignedIn() && isValidId(propertyId) && (
+        existing().ownerId == request.auth.uid ||
+        exists(/databases/$(database)/documents/memberships/$(propertyId + '_' + request.auth.uid))
+      );
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(propertyId)
+        && isValidProperty(incoming(), propertyId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(propertyId)
+        && isValidProperty(incoming(), propertyId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'address', 'ownerName', 'accessCode', 'currency',
+          'unitCount', 'defaultRent', 'defaultGas', 'defaultWasa', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(propertyId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /accessCodes/{code} {
+      allow get: if isSignedIn() && isValidCodeId(code);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidCodeId(code)
+        && isValidAccessCode(incoming(), code)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/properties/$(incoming().propertyId))
+        && getAfter(/databases/$(database)/documents/properties/$(incoming().propertyId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidCodeId(code)
+        && isValidAccessCode(incoming(), code)
+        && existing().ownerId == request.auth.uid
+        && incoming().code == existing().code
+        && incoming().propertyId == existing().propertyId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'propertyName', 'ownerName', 'currency', 'unitNames', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidCodeId(code)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /units/{unitId} {
+      allow get: if isSignedIn() && isValidId(unitId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(unitId)
+        && isValidUnit(incoming(), unitId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/properties/$(incoming().propertyId))
+        && getAfter(/databases/$(database)/documents/properties/$(incoming().propertyId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(unitId)
+        && isValidUnit(incoming(), unitId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().propertyId == existing().propertyId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'unitNumber', 'familyName', 'expectedRent', 'expectedGas', 'expectedWasa', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(unitId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /memberships/{membershipId} {
+      allow get: if isSignedIn() && isValidMembershipId(membershipId) && (
+        (resource == null && membershipId.matches('^.+_' + request.auth.uid + '$')) ||
+        (resource != null && (existing().tenantUid == request.auth.uid || existing().ownerId == request.auth.uid))
+      );
+      allow list: if isSignedIn() && (
+        resource.data.tenantUid == request.auth.uid ||
+        resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidMembershipId(membershipId)
+        && isValidMembership(incoming(), membershipId)
+        && incoming().tenantUid == request.auth.uid
+        && membershipId == (incoming().propertyId + '_' + request.auth.uid)
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/accessCodes/$(incoming().accessCode))
+        && get(/databases/$(database)/documents/accessCodes/$(incoming().accessCode)).data.isActive == true
+        && get(/databases/$(database)/documents/accessCodes/$(incoming().accessCode)).data.propertyId == incoming().propertyId
+        && get(/databases/$(database)/documents/accessCodes/$(incoming().accessCode)).data.ownerId == incoming().ownerId;
+      allow update: if isVerified()
+        && isValidMembershipId(membershipId)
+        && isValidMembership(incoming(), membershipId)
+        && incoming().id == existing().id
+        && incoming().propertyId == existing().propertyId
+        && incoming().ownerId == existing().ownerId
+        && incoming().tenantUid == existing().tenantUid
+        && incoming().accessCode == existing().accessCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Tenant updates their own unit/family label while active
+          (
+            existing().tenantUid == request.auth.uid
+            && existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['tenantName', 'unitNumber', 'familyName', 'updatedAt'])
+          ) ||
+          // Action 2: Owner updates unit assignment or removes/reactivates tenant membership
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['unitNumber', 'familyName', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidMembershipId(membershipId)
+        && (existing().ownerId == request.auth.uid || existing().tenantUid == request.auth.uid);
+    }
+
+    match /paymentRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().tenantUid == request.auth.uid ||
+        existing().ownerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.tenantUid == request.auth.uid ||
+        resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && isValidPaymentRequest(incoming(), requestId)
+        && incoming().requestedAt == request.time
+        && (
+          // Action 1: Tenant submits a pending payment request for a property they actively belong to
+          (
+            incoming().tenantUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().ownerNote == ''
+            && exists(/databases/$(database)/documents/memberships/$(incoming().propertyId + '_' + request.auth.uid))
+            && get(/databases/$(database)/documents/memberships/$(incoming().propertyId + '_' + request.auth.uid)).data.status == 'active'
+            && exists(/databases/$(database)/documents/properties/$(incoming().propertyId))
+            && get(/databases/$(database)/documents/properties/$(incoming().propertyId)).data.ownerId == incoming().ownerId
+          ) ||
+          // Action 2: Property owner directly records an accepted cash/bank payment for their unit
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().tenantUid == request.auth.uid
+            && incoming().status == 'accepted'
+            && incoming().reviewedAt == request.time
+            && exists(/databases/$(database)/documents/properties/$(incoming().propertyId))
+            && get(/databases/$(database)/documents/properties/$(incoming().propertyId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(requestId)
+        && isValidPaymentRequest(incoming(), requestId)
+        && existing().status == 'pending'
+        && existing().ownerId == request.auth.uid
+        && incoming().status in ['accepted', 'rejected']
+        && incoming().id == existing().id
+        && incoming().propertyId == existing().propertyId
+        && incoming().propertyName == existing().propertyName
+        && incoming().ownerId == existing().ownerId
+        && incoming().tenantUid == existing().tenantUid
+        && incoming().tenantName == existing().tenantName
+        && incoming().unitNumber == existing().unitNumber
+        && incoming().familyName == existing().familyName
+        && incoming().billingMonth == existing().billingMonth
+        && incoming().rentAmount == existing().rentAmount
+        && incoming().gasAmount == existing().gasAmount
+        && incoming().wasaAmount == existing().wasaAmount
+        && incoming().totalAmount == existing().totalAmount
+        && incoming().currency == existing().currency
+        && incoming().paymentMethod == existing().paymentMethod
+        && incoming().note == existing().note
+        && incoming().requestedAt == existing().requestedAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedAt', 'recordedDate', 'ownerNote']);
+      allow delete: if isVerified()
+        && isValidId(requestId)
+        && existing().status == 'pending'
+        && existing().tenantUid == request.auth.uid;
+    }
+  }
+}
